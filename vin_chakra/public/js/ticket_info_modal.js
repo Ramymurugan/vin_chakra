@@ -375,6 +375,7 @@
         let visible = [];
         let highlighted = 0;
         let allowed = null;
+        let previewing = false;
 
         const getChanges = () => canAssign
             ? { assign: selected.filter(v => !initial.includes(v)), unassign: initial.filter(v => !selected.includes(v)) }
@@ -589,10 +590,40 @@
             getChanges,
             // The list only offers eligible agents (besides current assignees); the server re-checks
             validate() {
+                // The server decides the assignees when the Branch changes, so nothing to check here
+                if (previewing) return '';
                 const ineligible = getChanges().assign.filter(v => !eligible.has(v));
                 return ineligible.length ? `${describe(ineligible)} cannot be assigned to this ticket.` : '';
             },
             removesEveryone: () => canAssign && initial.length > 0 && selected.length === 0,
+            // Branch changed: show the region's chiefs (+ core users already on the ticket),
+            // as enforce_branch_assignment will leave them on save
+            preview(chiefs, keep) {
+                if (!canAssign) return;
+                previewing = true;
+                const keepSet = new Set(keep || []);
+                (chiefs || []).forEach(c => {
+                    if (!(c.value in labels)) {
+                        labels[c.value] = c.label || c.value;
+                        options.push({ value: c.value, label: labels[c.value] });
+                    }
+                });
+                const chiefValues = (chiefs || []).map(c => c.value);
+                selected = chiefValues.concat(initial.filter(v => keepSet.has(v) && !chiefValues.includes(v)));
+                renderChips();
+                const noteEl = fieldItem.querySelector('.ct-assignee-note');
+                noteEl.textContent = chiefValues.length
+                    ? 'Branch changed: on save the region Chief Technician(s) will be assigned'
+                    : 'Branch changed: no Chief Technician found for this region';
+                noteEl.style.color = '#b45309';
+                noteEl.style.display = 'block';
+            },
+            // Branch back to the saved one: original assignees again
+            restore() {
+                previewing = false;
+                selected = [...initial];
+                renderChips();
+            },
             // Called when the Branch changes: only these users are offered in the list
             setAllowed(users) {
                 allowed = users ? new Set(users) : null;
@@ -875,10 +906,12 @@
         const branchSelect = bodyEl.querySelector('[data-fieldname="custom_branch"]');
         if (assigneeField && branchSelect) {
             let branchRequest = 0;
+            const originalBranch = doc.custom_branch || '';
             const applyBranch = async () => {
                 const branch = branchSelect.value;
                 const requestId = ++branchRequest;
-                if (!branch) {
+                if (!branch || branch === originalBranch) {
+                    assigneeField.restore();
                     assigneeField.setAllowed(null);
                     return;
                 }
@@ -894,6 +927,17 @@
                 } catch (e) {
                     if (requestId === branchRequest) assigneeField.setAllowed(null);
                 }
+
+                // Chips: the region's Chief Technician(s), as the server will assign on save
+                try {
+                    const resp2 = await fetch(`/api/method/vin_chakra.api.get_branch_assignee_preview?branch=${encodeURIComponent(branch)}`, {
+                        cache: 'no-store',
+                        headers: { 'X-Frappe-CSRF-Token': getCsrfToken() }
+                    });
+                    const res2 = await resp2.json();
+                    if (requestId !== branchRequest) return;
+                    if (res2.message) assigneeField.preview(res2.message.chiefs, res2.message.keep);
+                } catch (e) { /* the server still enforces the assignees on save */ }
             };
             branchSelect.addEventListener('change', applyBranch);
             applyBranch();

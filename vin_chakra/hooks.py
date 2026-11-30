@@ -9,16 +9,10 @@ app_license = "mit"
 # ------------------
 
 
-# 		"name": "vin_chakra",
-# 		"logo": "/assets/vin_chakra/logo.png",
-# 		"title": "vin_chakra",
-# 		"route": "/vin_chakra",
-# 		"has_permission": "vin_chakra.api.permission.has_app_permission"
-
-# ------------------
-
-# app_include_css = "/assets/vin_chakra/css/vin_chakra.css"
-app_include_js = "/assets/vin_chakra/js/vin_chakra.js"
+app_include_js = [
+    "/assets/vin_chakra/js/vin_chakra.js",
+    "/assets/vin_chakra/js/sales_checkin.js"
+]
 
 # web_include_css = "/assets/vin_chakra/css/vin_chakra.css"
 web_include_js = [
@@ -83,7 +77,7 @@ doc_events = {
 	"Customer": {
 		"on_update": "vin_chakra.vin_chakra.custom.customer.sync_secondary_phone_to_contact"
 	},
-		"HD Ticket": {
+	"HD Ticket": {
 		"before_validate": "vin_chakra.vin_chakra.custom.hd_ticket.fix_phone_numbers",
 		"after_insert": [
 			"vin_chakra.vin_chakra.custom.hd_ticket.assign_to_chief_technician",
@@ -106,7 +100,8 @@ doc_events = {
 	"ToDo": {
 		"before_insert": "vin_chakra.vin_chakra.custom.hd_ticket.validate_todo_assignment",
 		"before_save": "vin_chakra.vin_chakra.custom.hd_ticket.validate_todo_assignment",
-		"before_delete": "vin_chakra.vin_chakra.custom.hd_ticket.validate_todo_assignment"
+		"before_delete": "vin_chakra.vin_chakra.custom.hd_ticket.validate_todo_assignment",
+        "after_insert": "vin_chakra.vin_chakra.custom.employee.assign_core_team_on_ticket"
 	},
 	"Quotation": {
 		"validate": "vin_chakra.utils.quotation.validate_quotation"

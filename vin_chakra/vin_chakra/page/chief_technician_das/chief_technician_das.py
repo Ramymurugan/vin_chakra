@@ -2,6 +2,7 @@ import json
 
 import frappe
 from vin_chakra.api import get_branches
+from vin_chakra.api import ALWAYS_ELIGIBLE_USERS
 from vin_chakra.technician_api import enrich_tickets_customer_details
 
 # Whose attendance the Attendance tab shows; the first one is the default
@@ -149,8 +150,13 @@ def validate_ticket_assignee(doc, method=None):
     """ToDo validate (hooks.py): a ticket can only be assigned to technicians of its branch's region."""
     if doc.reference_type != "HD Ticket" or not doc.allocated_to or doc.status == "Cancelled":
         return
-    # Managers and admins can be assigned to any ticket
-    if doc.allocated_to == "Administrator" or {"Agent Manager", "System Manager"} & set(frappe.get_roles(doc.allocated_to)):
+    # Managers and admins can be assigned to any ticke
+
+    if (
+        doc.allocated_to == "Administrator"
+        or doc.allocated_to in ALWAYS_ELIGIBLE_USERS
+        or {"Agent Manager", "System Manager"} & set(frappe.get_roles(doc.allocated_to))
+    ):
         return
     branch = frappe.db.get_value("HD Ticket", doc.reference_name, "custom_branch")
     if not branch:

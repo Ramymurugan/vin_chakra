@@ -128,26 +128,35 @@ def fix_phone_numbers(doc, method=None):
 
 
 def assign_to_chief_technician(doc, method):
+	# A ticket whose Branch has a Region is assigned to that region's Chief Technicians
+	# by vin_chakra.api.enforce_branch_assignment, so nothing to do here
+	from vin_chakra.api import get_branch_region
+
+	if get_branch_region(doc.get("custom_branch")):
+		return
+
 	chief_technicians = frappe.get_all('Has Role', filters={'role': 'Chief Technician', 'parenttype': 'User'}, fields=['parent'])
-	
+
 	users_to_assign = []
 	for d in chief_technicians:
 		if frappe.db.get_value('User', d.parent, 'enabled'):
 			users_to_assign.append(d.parent)
 	users_to_assign = list(set(users_to_assign))
-	
+
 	frappe.flags.in_auto_assignment = True
-	for user in users_to_assign:
-		try:
-			add_assign({
-				'assign_to': [user],
-				'doctype': doc.doctype,
-				'name': doc.name,
-				'description': 'New HD Ticket created via portal'
-			})
-		except Exception as e:
-			frappe.log_error(message=frappe.get_traceback(), title=f"Failed to assign ticket {doc.name} to {user}")
-	frappe.flags.in_auto_assignment = False
+	try:
+		for user in users_to_assign:
+			try:
+				add_assign({
+					'assign_to': [user],
+					'doctype': doc.doctype,
+					'name': doc.name,
+					'description': 'New HD Ticket created via portal'
+				})
+			except Exception:
+				frappe.log_error(message=frappe.get_traceback(), title=f"Failed to assign ticket {doc.name} to {user}")
+	finally:
+		frappe.flags.in_auto_assignment = False
 
 
 def get_assignee_restricted_ticket_query(user=None):

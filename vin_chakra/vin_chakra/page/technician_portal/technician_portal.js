@@ -2071,7 +2071,7 @@ class TechnicianExpenseClaim {
         let c = data.claim, d = data.defaults;
         if (!c) {
             return {
-                from_location: "",
+                from_location: d.from_location || "",
                 journey_date: d.journey_date || "",
                 no_of_days: String(d.no_of_days || 1),
                 payable_by_customer: d.payable_by_customer || "",
@@ -2080,7 +2080,7 @@ class TechnicianExpenseClaim {
             };
         }
         return {
-            from_location: c.from_location || "",
+            from_location: c.from_location || d.from_location || "",
             journey_date: c.journey_date || d.journey_date || "",
             no_of_days: String(c.no_of_days || d.no_of_days || ""),
             payable_by_customer: c.payable_by_customer || d.payable_by_customer || "",

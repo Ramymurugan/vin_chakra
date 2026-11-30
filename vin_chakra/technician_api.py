@@ -1105,6 +1105,71 @@ def get_day_attendance_status() -> dict:
 		"time": str(latest_log.time) if latest_log else None
 	}
 
+def _short_address(text, limit=140):
+	"""Trim Nominatim's long address to 140 characters (From Location's limit), cutting at a comma."""
+	text = cstr(text).strip()
+	if text.endswith(", India"):
+		text = text[: -len(", India")]
+	if len(text) <= limit:
+		return text
+	cut = text[:limit].rsplit(",", 1)[0]
+	return cut.strip() or text[:limit]
+
+
+def _reverse_geocode(latitude, longitude):
+	"""Address text for a position; empty when the lookup fails (never blocks the save)."""
+	try:
+		import requests
+
+		res = requests.get(
+			"https://nominatim.openstreetmap.org/reverse",
+			params={"lat": latitude, "lon": longitude, "format": "jsonv2", "zoom": 18},
+			headers={"User-Agent": "vin_chakra/1.0"},
+			timeout=5,
+		)
+		res.raise_for_status()
+		return _short_address(res.json().get("display_name"))
+	except Exception:
+		frappe.log_error(title="Check-in reverse geocode failed", message=frappe.get_traceback())
+		return ""
+
+
+def fill_checkin_address(doc, method=None):
+	"""Employee Checkin validate (hooks.py): a Day Check-in (IN) with latitude and longitude gets its
+	address in Location Address (custom_location_address). device_id is never touched, so the
+	HRMS app / portal / biometric labels stay as they are."""
+	if doc.get("log_type") != "IN" or not (doc.get("latitude") and doc.get("longitude")):
+		return
+	moved = not doc.is_new() and (doc.has_value_changed("latitude") or doc.has_value_changed("longitude"))
+	if doc.get("custom_location_address") and not moved:
+		return
+	address = _reverse_geocode(doc.latitude, doc.longitude)
+	if address or moved:  # a moved position must not keep the old place's address
+		doc.custom_location_address = address
+
+
+def backfill_checkin_addresses(limit=200):
+	"""One time, for old Day Check-ins: bench --site <site> execute vin_chakra.technician_api.backfill_checkin_addresses"""
+	import time
+
+	rows = frappe.db.sql(
+		"""
+		SELECT name, latitude, longitude FROM `tabEmployee Checkin`
+		WHERE log_type = 'IN' AND IFNULL(latitude, 0) != 0 AND IFNULL(longitude, 0) != 0
+			AND IFNULL(custom_location_address, '') = ''
+		ORDER BY time DESC LIMIT %s
+		""",
+		(int(limit),),
+		as_dict=True,
+	)
+	for row in rows:
+		address = _reverse_geocode(row.latitude, row.longitude)
+		if address:
+			frappe.db.set_value("Employee Checkin", row.name, "custom_location_address", address, update_modified=False)
+		time.sleep(1.1)  # Nominatim allows about 1 request per second
+	frappe.db.commit()
+	return len(rows)
+
 @frappe.whitelist()
 def mark_day_attendance(log_type: str, latitude: float = None, longitude: float = None, accuracy: float = None, device_id: str = "Technician Portal") -> dict:
 	"""Mark Day Attendance (IN or OUT) for the technician with location and device_id."""

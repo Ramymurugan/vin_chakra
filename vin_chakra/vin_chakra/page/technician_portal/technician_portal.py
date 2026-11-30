@@ -287,7 +287,7 @@ def get_ticket_expense_claim(ticket: str, from_date: str | None = None, to_date:
         },
         "to_location": to_location,
         "to_location_warning": warning,
-        "defaults": get_defaults(t, visits),
+        "defaults": get_defaults(t, visits, employee),
         "claim": claim_payload(claim),
         "cancelled_claim": get_cancelled_claim(employee, ticket),
         "expense_types": get_technician_expense_types(employee.company if employee else None),
@@ -631,13 +631,36 @@ def customer_address(t):
     return ", ".join(parts)
 
 
-def get_defaults(t, visits):
+def get_day_checkin_position(employee, day):
+    """Where the employee started on `day`: the latitude and longitude of that day's first Day
+    Check-in (IN) that has them, as "lat, lng". Empty when that day has none."""
+    if not employee or not day:
+        return ""
+    rows = frappe.db.sql(
+        """
+        SELECT latitude, longitude
+        FROM `tabEmployee Checkin`
+        WHERE employee = %(employee)s AND log_type = 'IN'
+            AND DATE(time) = %(day)s
+            AND IFNULL(latitude, 0) != 0 AND IFNULL(longitude, 0) != 0
+        ORDER BY time ASC
+        LIMIT 1
+        """,
+        {"employee": employee.name, "day": getdate(day)},
+    )
+    if not rows:
+        return ""
+    return f"{flt(rows[0][0], 6)}, {flt(rows[0][1], 6)}"
+
+def get_defaults(t, visits, employee=None):
     """Form values for a ticket without a claim, from the ticket and the user's visits."""
     days = {getdate(v.timestamp) for v in visits}
+    journey_date = min(days) if days else getdate(t["visit_date"])
     return {
-        "journey_date": min(days) if days else getdate(t["visit_date"]),
+        "journey_date": journey_date,
         "no_of_days": max(1, min(len(days), MAX_TRIP_DAYS)),
         "payable_by_customer": PAYABLE_BY_MODE.get(t.get("custom_mode_of_payment"), ""),
+        "from_location": get_day_checkin_position(employee, journey_date),
     }
 
 

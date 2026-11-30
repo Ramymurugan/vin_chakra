@@ -8,18 +8,17 @@ from frappe.desk.form.assign_to import add as add_assign
 
 
 from vin_chakra.vin_chakra.custom.hd_ticket import _is_technician
+from vin_chakra.vin_chakra.custom.employee import CORE_ASSIGNEES, ensure_core_team
 
-REGION_FIELD = "custom_region"   
+REGION_FIELD = "custom_region"
 
-ALWAYS_ELIGIBLE_USERS = {
-	"Administrator",
-	"ceo@sreechakrasewing.com",
-	"erpadmin@example.com",
-}
+# Never removed from a ticket and always assignable, whatever the branch.
+# Add the CEO / core team emails here if they must stay on every ticket.
 
-
-ALWAYS_ELIGIBLE_ROLES = set()  
+ALWAYS_ELIGIBLE_USERS = set(CORE_ASSIGNEES)
+ALWAYS_ELIGIBLE_ROLES = {"Agent Manager", "System Manager"}
 TECHNICIAN_ROLES = ("Agent", "TP Agent", "Chief Technician")
+CHIEF_TECHNICIAN_ROLE = "Chief Technician"
 
 
 @frappe.whitelist(allow_guest=True)
@@ -545,6 +544,14 @@ def update_ticket_info(
 	if not frappe.has_permission("HD Ticket", "write", doc=ticket_name):
 		frappe.throw("No permission to edit this ticket", frappe.PermissionError)
 
+	# When the Branch changes, enforce_branch_assignment decides the assignees
+	# (the region's Chief Technicians). The popup's old Assignee list must not
+	# re-add people (e.g. Mohan) after that reset.
+	if "custom_branch" in values:
+		old_branch = frappe.db.get_value("HD Ticket", ticket_name, "custom_branch") or ""
+		if (values.get("custom_branch") or "") != old_branch:
+			assign, unassign = [], []
+
 	if assign or unassign:
 		_check_assignment_change(ticket_name, assign, unassign)
 
@@ -570,7 +577,7 @@ def update_ticket_info(
 
 	if assign or unassign:
 		_apply_assignment_changes(doc, assign, unassign)
-
+		ensure_core_team("HD Ticket", doc.name)
 	frappe.db.commit()
 
 	return {
@@ -655,6 +662,31 @@ def is_user_eligible(user, branch):
 	return region in get_user_regions(user)
 
 
+def get_region_chief_technicians(branch):
+	"""Enabled Chief Technicians of the ticket Branch's region. Same region rule as
+	is_user_eligible (Employee branch, else Branch User Permission), but strict: a Chennai
+	Chief Technician who is also System Manager is NOT picked for a Madurai ticket."""
+	region = get_branch_region(branch)
+	if not region:
+		return []
+
+	chiefs = frappe.get_all(
+		"Has Role",
+		filters={"role": CHIEF_TECHNICIAN_ROLE, "parenttype": "User"},
+		pluck="parent",
+		distinct=True,
+	)
+	enabled = frappe.get_all(
+		"User",
+		filters={"name": ["in", chiefs or [""]], "enabled": 1},
+		pluck="name",
+	)
+	return sorted(
+		u for u in enabled
+		if u not in ("Administrator", "Guest") and region in get_user_regions(u)
+	)
+
+
 def get_eligible_users(branch):
 	"""Same-region technicians + CEO / ERP Admin / Administrator."""
 	roles = list(set(TECHNICIAN_ROLES) | ALWAYS_ELIGIBLE_ROLES)
@@ -665,33 +697,79 @@ def get_eligible_users(branch):
 	return sorted(u for u in enabled if is_user_eligible(u, branch))
 
 
+@frappe.whitelist()
+def get_branch_agents(branch=None):
+	"""Users the popup's Assignee list may offer for a ticket of `branch`."""
+	if not branch:
+		return []
+	return get_eligible_users(branch)
+
+@frappe.whitelist()
+def get_branch_assignee_preview(branch: str = None) -> dict:
+	"""Popup preview when the Branch is changed (before Save): the region's Chief
+	Technicians who will be assigned, and the core users who stay on the ticket."""
+	if not branch:
+		return {"chiefs": [], "keep": []}
+	return {
+		"chiefs": [
+			{"value": u, "label": frappe.utils.get_fullname(u)}
+			for u in get_region_chief_technicians(branch)
+		],
+		"keep": sorted(ALWAYS_ELIGIBLE_USERS),
+	}
+
 def enforce_branch_assignment(doc, method=None):
-	"""Ticket create / Branch maarum pothu: vera region assignees remove,
-	ticket branch region-la irukkura aalunga add."""
+	"""HD Ticket after_insert / on_update.
+	- Every save: the Chief Technicians of the Branch's region are added if missing
+	  (Chennai -> Chennai chief, Madurai -> Madurai chief).
+	- On create or Branch change: people from other regions are also removed; the
+	  region's chiefs and the core team stay."""
 	from helpdesk.api.doc import remove_assignments
 
 	branch = doc.get("custom_branch")
 	if not branch or not get_branch_region(branch):
 		return
-	if method == "on_update" and not doc.flags.in_insert and not doc.has_value_changed("custom_branch"):
-		return
 
-	eligible = set(get_eligible_users(branch))
-	current = json.loads(frappe.db.get_value("HD Ticket", doc.name, "_assign") or "[]")
+	branch_changed = method == "on_update" and not doc.flags.in_insert and doc.has_value_changed("custom_branch")
+	reset = method == "after_insert" or branch_changed
 
-	to_remove = [u for u in current if u not in eligible]
-	if to_remove:
-		remove_assignments(doctype="HD Ticket", name=doc.name, assignees=to_remove)
+	def assigned():
+		return json.loads(frappe.db.get_value("HD Ticket", doc.name, "_assign") or "[]")
 
+	# The public form creates the ticket as Guest, who may neither assign nor unassign
+	original_user = frappe.session.user
+	previous_flag = frappe.flags.get("core_team_assigning")
+	frappe.set_user("Administrator")
+	# A chief added here must not pull in the 4 core members through the ToDo hook
+	frappe.flags.core_team_assigning = True
+	try:
+		chiefs = get_region_chief_technicians(branch)
 
-	if method == "after_insert":
-		current = json.loads(frappe.db.get_value("HD Ticket", doc.name, "_assign") or "[]")
-		to_add = [u for u in eligible if u not in ALWAYS_ELIGIBLE_USERS and u not in current]
-		if to_add:
+		if reset:
+			to_remove = [u for u in assigned() if u not in chiefs and u not in ALWAYS_ELIGIBLE_USERS]
+			if to_remove:
+				remove_assignments(doctype="HD Ticket", name=doc.name, assignees=to_remove)
+
+		if not chiefs:
+			if reset:
+				frappe.log_error(
+					title="Branch auto-assign: no Chief Technician found",
+					message=f"Ticket {doc.name}: Branch {branch} (Region {get_branch_region(branch)}) has no enabled "
+					"Chief Technician. Check the Chief's Employee branch or Branch User Permission.",
+				)
+			return
+
+		current = assigned()
+		for user in chiefs:
+			if user in current:
+				continue
 			try:
-				add_assign({"assign_to": to_add, "doctype": "HD Ticket", "name": doc.name})
+				add_assign({"assign_to": [user], "doctype": "HD Ticket", "name": doc.name})
 			except Exception:
-				frappe.log_error(frappe.get_traceback(), "Branch auto-assign failed")
+				frappe.log_error(frappe.get_traceback(), f"Branch auto-assign failed: {user}")
+	finally:
+		frappe.flags.core_team_assigning = previous_flag
+		frappe.set_user(original_user)
 
 
 def _get_assignable_agents(team: Optional[str], users: Optional[list] = None, branch: Optional[str] = None) -> list:
@@ -1169,6 +1247,5 @@ def create_customer_quick_entry(
 	except Exception as e:
 		frappe.log_error(frappe.get_traceback(), "Customer Quick Entry Error")
 		return {"status": "error", "message": str(e)}
-
 
 
