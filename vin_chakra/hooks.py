@@ -262,7 +262,8 @@ fixtures = [
                 "Sales Invoice",
                 "Sales Invoice Item",
                 "Support Form Template",
-                "Machine type list"
+                "Machine type list",
+                "Employee"
             ]]
         ]
     },
