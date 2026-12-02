@@ -8,7 +8,12 @@ from frappe.desk.form.assign_to import add as add_assign
 
 
 from vin_chakra.vin_chakra.custom.hd_ticket import _is_technician
-from vin_chakra.vin_chakra.custom.employee import CORE_ASSIGNEES, ensure_core_team
+from vin_chakra.vin_chakra.custom.employee import (
+	CORE_ASSIGNEES,
+	add_core_team,
+	get_ticket_technicians,
+	hand_over_to_technician,
+)
 
 REGION_FIELD = "custom_region"
 
@@ -577,7 +582,8 @@ def update_ticket_info(
 
 	if assign or unassign:
 		_apply_assignment_changes(doc, assign, unassign)
-		ensure_core_team("HD Ticket", doc.name)
+		# Normally done by the ToDo hook already; repeated here as the popup may also only unassign
+		hand_over_to_technician("HD Ticket", doc.name)
 	frappe.db.commit()
 
 	return {
@@ -707,7 +713,7 @@ def get_branch_agents(branch=None):
 @frappe.whitelist()
 def get_branch_assignee_preview(branch: str = None) -> dict:
 	"""Popup preview when the Branch is changed (before Save): the region's Chief
-	Technicians who will be assigned, and the core users who stay on the ticket."""
+	Technicians and the core team, who will all be assigned on save."""
 	if not branch:
 		return {"chiefs": [], "keep": []}
 	return {
@@ -715,15 +721,22 @@ def get_branch_assignee_preview(branch: str = None) -> dict:
 			{"value": u, "label": frappe.utils.get_fullname(u)}
 			for u in get_region_chief_technicians(branch)
 		],
-		"keep": sorted(ALWAYS_ELIGIBLE_USERS),
+		"keep": [
+			{"value": u, "label": frappe.utils.get_fullname(u)}
+			for u in CORE_ASSIGNEES
+			if frappe.db.get_value("User", u, "enabled")
+		],
 	}
 
 def enforce_branch_assignment(doc, method=None):
 	"""HD Ticket after_insert / on_update.
-	- Every save: the Chief Technicians of the Branch's region are added if missing
-	  (Chennai -> Chennai chief, Madurai -> Madurai chief).
-	- On create or Branch change: people from other regions are also removed; the
-	  region's chiefs and the core team stay."""
+	- On create or Branch change: everyone except the region's Chief Technicians and the
+	  core team is removed, and the region's chiefs (Chennai -> Chennai chief, Madurai ->
+	  Madurai chief) plus the core team (CEO, ERP Admin, Administrator, Vishnu, Arockya)
+	  are assigned.
+	- Other saves: while no technician is assigned, missing chiefs are added back. Once a
+	  technician is assigned the ticket is theirs (see hand_over_to_technician), so nothing
+	  is added."""
 	from helpdesk.api.doc import remove_assignments
 
 	branch = doc.get("custom_branch")
@@ -743,12 +756,16 @@ def enforce_branch_assignment(doc, method=None):
 	# A chief added here must not pull in the 4 core members through the ToDo hook
 	frappe.flags.core_team_assigning = True
 	try:
+		if not reset and get_ticket_technicians(assigned()):
+			return
+
 		chiefs = get_region_chief_technicians(branch)
 
 		if reset:
 			to_remove = [u for u in assigned() if u not in chiefs and u not in ALWAYS_ELIGIBLE_USERS]
 			if to_remove:
 				remove_assignments(doctype="HD Ticket", name=doc.name, assignees=to_remove)
+			add_core_team("HD Ticket", doc.name, _("Ticket for Branch {0}").format(branch))
 
 		if not chiefs:
 			if reset:

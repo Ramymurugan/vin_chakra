@@ -596,25 +596,25 @@
                 return ineligible.length ? `${describe(ineligible)} cannot be assigned to this ticket.` : '';
             },
             removesEveryone: () => canAssign && initial.length > 0 && selected.length === 0,
-            // Branch changed: show the region's chiefs (+ core users already on the ticket),
-            // as enforce_branch_assignment will leave them on save
+            // Branch changed: show the region's chiefs + the core team (CEO, ERP Admin,
+            // Administrator, Vishnu, Arockya), as enforce_branch_assignment assigns them on save
             preview(chiefs, keep) {
                 if (!canAssign) return;
                 previewing = true;
-                const keepSet = new Set(keep || []);
-                (chiefs || []).forEach(c => {
+                const core = (keep || []).map(k => (typeof k === 'string' ? { value: k, label: k } : k));
+                (chiefs || []).concat(core).forEach(c => {
                     if (!(c.value in labels)) {
                         labels[c.value] = c.label || c.value;
                         options.push({ value: c.value, label: labels[c.value] });
                     }
                 });
                 const chiefValues = (chiefs || []).map(c => c.value);
-                selected = chiefValues.concat(initial.filter(v => keepSet.has(v) && !chiefValues.includes(v)));
+                selected = chiefValues.concat(core.map(c => c.value).filter(v => !chiefValues.includes(v)));
                 renderChips();
                 const noteEl = fieldItem.querySelector('.ct-assignee-note');
                 noteEl.textContent = chiefValues.length
-                    ? 'Branch changed: on save the region Chief Technician(s) will be assigned'
-                    : 'Branch changed: no Chief Technician found for this region';
+                    ? 'Branch changed: on save the region Chief Technician(s) and the core team will be assigned'
+                    : 'Branch changed: no Chief Technician found for this region; only the core team will be assigned';
                 noteEl.style.color = '#b45309';
                 noteEl.style.display = 'block';
             },

@@ -1364,6 +1364,7 @@ class ChiefTechnicianDashboard {
                 if (r.message) {
                     let data = r.message;
                     self.tickets_total = data.total_count;
+                    self.core_users = new Set(data.core_users || []);
                     // Update Summary Row
                     self.update_summary_row(data.summary, data.enabled_statuses);
 
@@ -1496,8 +1497,11 @@ class ChiefTechnicianDashboard {
         if (!is_resolved) return null;
         let assignees = [];
         try { assignees = JSON.parse(t._assign || "[]"); } catch (e) { assignees = []; }
-        if (!assignees.length) return null;
-        return frappe.user.full_name(assignees[0]) || assignees[0];
+        // Skip the core team (kept on tickets of flagged technicians) to name the technician
+        let core = this.core_users || new Set();
+        let user = assignees.find(u => !core.has(u)) || assignees[0];
+        if (!user) return null;
+        return frappe.user.full_name(user) || user;
     }
     render_ticket_cards(tickets) {
         let self = this;

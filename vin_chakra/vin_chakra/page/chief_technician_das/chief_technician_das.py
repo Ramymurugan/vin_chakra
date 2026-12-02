@@ -301,7 +301,9 @@ def get_dashboard_data(
             "tickets": tickets,
             "total_count": total_count,
             "summary": summary,
-            "enabled_statuses": enabled_statuses
+            "enabled_statuses": enabled_statuses,
+            # Core team members stay on tickets of flagged technicians; never show them as the technician
+            "core_users": sorted(ALWAYS_ELIGIBLE_USERS),
         }
 
     # 2. ANALYTICS VIEW
@@ -352,7 +354,8 @@ def get_dashboard_data(
             
             for p in performance:
                 user = p.assigned_to
-                if user in ["Administrator", "admin@example.com"]:
+                # The core team sits on many tickets but does not work them
+                if user in ["Administrator", "admin@example.com"] or user in ALWAYS_ELIGIBLE_USERS:
                     continue
                 if user in allowed_techs:
                     filtered_performance.append(p)
