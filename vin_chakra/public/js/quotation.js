@@ -206,9 +206,43 @@ frappe.ui.form.on('Quotation', {
 	custom_sales_person: function (frm) {
 		console.log("SALES PERSON SELECTED:", frm.doc.custom_sales_person);
 		update_sales_person_phone(frm);
+		set_branch_from_sales_person(frm);
 	},
 
+	// ─── Editable Email (saved back to the Customer on Save) ───────────────
+	party_name: function (frm) {
+		fill_email_from_customer(frm, true);
+	},
+
+	contact_email: function (frm) {
+		// Contact Person picked/changed → use that contact's email
+		let contact_email = (frm.doc.contact_email || "").trim().toLowerCase();
+		if (contact_email && contact_email !== frm.doc.custom_email) {
+			frm.set_value("custom_email", contact_email);
+		}
+	},
+
+
 	refresh: function (frm) {
+		// Email is editable; changes are saved to the Customer on Save
+		frm.set_df_property("custom_email", "read_only", 0);
+		frm.set_df_property("custom_email", "description",
+			__("Editable. A changed email is also saved to the Customer."));
+		if (!frm.doc.custom_email) {
+			fill_email_from_customer(frm, false);
+		}
+
+		// Check the email once, when the user leaves the field — not on every keystroke
+		let email_field = frm.fields_dict.custom_email;
+		if (email_field && email_field.$input) {
+			email_field.$input.off("blur.qs_email").on("blur.qs_email", function () {
+				let error = get_quotation_email_error(frm.doc.custom_email);
+				if (error) {
+					frappe.show_alert({ message: error, indicator: "red" }, 5);
+				}
+			});
+		}
+
 		// On form load, inject buttons for all existing rows that already have an item
 		setTimeout(() => {
 			(frm.doc.items || []).forEach(row => {
@@ -236,6 +270,17 @@ frappe.ui.form.on('Quotation', {
 	},
 
 	validate: function (frm) {
+		let email_error = get_quotation_email_error(frm.doc.custom_email);
+		if (email_error) {
+			frappe.msgprint({
+				title: __("Invalid Email"),
+				indicator: "red",
+				message: email_error,
+			});
+			frappe.validated = false;
+			return;
+		}
+
 		let warnings = [];
 		(frm.doc.items || []).forEach(row => {
 			let min_rate = row.custom_minimum_bargaining_rate || row.__min_rate || 0;
@@ -253,6 +298,68 @@ frappe.ui.form.on('Quotation', {
 		}
 	}
 });
+
+// Email rule: only lowercase a-z, 0-9 and . _ - ; one @ ; domain with a dot (e.g. name@gmail.com).
+// Capitals, spaces and other special characters (+ # ! etc.) are errors.
+var QUOTATION_EMAIL_REGEX = /^[a-z0-9._-]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/;
+
+// Returns an error message, or "" when the email is empty/valid.
+function get_quotation_email_error(email) {
+	if (!email) return "";
+	if (/\s/.test(email)) return __("Email must not contain spaces.");
+	if (/[A-Z]/.test(email)) return __("Email must be in small letters only (no capital letters).");
+	if (!QUOTATION_EMAIL_REGEX.test(email)) {
+		return __("Invalid email. Use only small letters, numbers and . _ - (example: name@gmail.com).");
+	}
+	return "";
+}
+
+// Branch ← Employee.branch of the selected Sales Person
+function set_branch_from_sales_person(frm) {
+	let sales_person = frm.doc.custom_sales_person;
+	if (!sales_person) return;
+
+	frappe.db.get_value("Sales Person", sales_person, "employee").then(r => {
+		let employee = r.message && r.message.employee;
+		if (!employee) return null;
+		return frappe.db.get_value("Employee", employee, "branch");
+	}).then(r => {
+		// Ignore late replies if the Sales Person was changed again meanwhile
+		if (!r || frm.doc.custom_sales_person !== sales_person) return;
+		let branch = r.message && r.message.branch;
+		if (branch && branch !== frm.doc.custom_branch) {
+			frm.set_value("custom_branch", branch);
+		}
+	});
+}
+
+// Email ← Contact email, else Customer email.
+// as_change=false only fills the box for display (form is not marked unsaved).
+function fill_email_from_customer(frm, as_change) {
+	let set_email = function (email) {
+		email = (email || "").trim().toLowerCase();
+		if (!email) return;
+		if (as_change) {
+			frm.set_value("custom_email", email);
+		} else if (!frm.doc.custom_email) {
+			frm.doc.custom_email = email;
+			frm.refresh_field("custom_email");
+		}
+	};
+
+	// On a customer change contact_email may still be the old customer's, so skip it
+	if (!as_change && frm.doc.contact_email) {
+		set_email(frm.doc.contact_email);
+		return;
+	}
+	if (frm.doc.quotation_to !== "Customer" || !frm.doc.party_name) return;
+
+	let customer = frm.doc.party_name;
+	frappe.db.get_value("Customer", customer, "email_id").then(r => {
+		if (frm.doc.party_name !== customer) return;
+		set_email(r.message && r.message.email_id);
+	});
+}
 
 function update_sales_person_phone(frm) {
 	console.log("Updating sales person phone...");

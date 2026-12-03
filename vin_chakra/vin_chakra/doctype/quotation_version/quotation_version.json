@@ -1,0 +1,73 @@
+{
+ "actions": [],
+ "allow_bulk_edit": 1,
+ "allow_rename": 1,
+ "creation": "2026-12-02 16:17:58.510749",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "version_no",
+  "version_date",
+  "saved_by",
+  "changes",
+  "snapshot"
+ ],
+ "fields": [
+  {
+   "columns": 1,
+   "fieldname": "version_no",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "label": "Version",
+   "read_only": 1
+  },
+  {
+   "columns": 2,
+   "fieldname": "version_date",
+   "fieldtype": "Datetime",
+   "in_list_view": 1,
+   "label": "Saved On",
+   "read_only": 1
+  },
+  {
+   "columns": 2,
+   "fieldname": "saved_by",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Saved By",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "columns": 5,
+   "fieldname": "changes",
+   "fieldtype": "Small Text",
+   "in_list_view": 1,
+   "label": "Changes",
+   "read_only": 1
+  },
+  {
+   "fieldname": "snapshot",
+   "fieldtype": "Long Text",
+   "label": "Snapshot (JSON)",
+   "read_only": 1
+  }
+ ],
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 1,
+ "istable": 1,
+ "link_display_mode": "Search",
+ "links": [],
+ "modified": "2026-12-02 18:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "vin_chakra",
+ "name": "Quotation Version",
+ "owner": "Administrator",
+ "permissions": [],
+ "row_format": "Dynamic",
+ "rows_threshold_for_grid_search": 20,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": []
+}
