@@ -596,25 +596,24 @@
                 return ineligible.length ? `${describe(ineligible)} cannot be assigned to this ticket.` : '';
             },
             removesEveryone: () => canAssign && initial.length > 0 && selected.length === 0,
-            // Branch changed: show the region's chiefs + the core team (CEO, ERP Admin,
-            // Administrator, Vishnu, Arockya), as enforce_branch_assignment assigns them on save
+            // Branch changed: show the branch's chief(s) and the core team , as enforce_branch_assignment assigns them on save.
             preview(chiefs, keep) {
                 if (!canAssign) return;
                 previewing = true;
-                const core = (keep || []).map(k => (typeof k === 'string' ? { value: k, label: k } : k));
-                (chiefs || []).concat(core).forEach(c => {
+                const all = (keep || []).concat(chiefs || []);
+                all.forEach(c => {
                     if (!(c.value in labels)) {
                         labels[c.value] = c.label || c.value;
                         options.push({ value: c.value, label: labels[c.value] });
                     }
+                    eligible.add(c.value);
                 });
-                const chiefValues = (chiefs || []).map(c => c.value);
-                selected = chiefValues.concat(core.map(c => c.value).filter(v => !chiefValues.includes(v)));
+                selected = all.map(c => c.value);
                 renderChips();
                 const noteEl = fieldItem.querySelector('.ct-assignee-note');
-                noteEl.textContent = chiefValues.length
-                    ? 'Branch changed: on save the region Chief Technician(s) and the core team will be assigned'
-                    : 'Branch changed: no Chief Technician found for this region; only the core team will be assigned';
+                noteEl.textContent = (chiefs || []).length
+                    ? 'Branch changed: on save the branch Chief Technician and the core team will be assigned'
+                    : 'Branch changed: no Chief Technician found for this branch; only the core team will be assigned';
                 noteEl.style.color = '#b45309';
                 noteEl.style.display = 'block';
             },
@@ -624,9 +623,18 @@
                 selected = [...initial];
                 renderChips();
             },
-            // Called when the Branch changes: only these users are offered in the list
+            // Called when the Branch changes: only that branch's technicians and its
+            // Chief Technician(s) ({value, label} items) are offered in the list
             setAllowed(users) {
-                allowed = users ? new Set(users) : null;
+                (users || []).forEach(u => {
+                    if (typeof u !== 'object' || !u.value) return;
+                    if (!(u.value in labels)) {
+                        labels[u.value] = u.label || u.value;
+                        options.push({ value: u.value, label: labels[u.value] });
+                    }
+                    eligible.add(u.value);
+                });
+                allowed = users ? new Set(users.map(u => (typeof u === 'object' ? u.value : u))) : null;
                 if (list.style.display === 'block') {
                     renderList();
                     positionList();
@@ -901,8 +909,8 @@
         // Wire up the Assignee multi-select
         const assigneeField = assignment ? initAssigneeField(bodyEl, assignment) : null;
 
-        // The Assignee list follows the Branch: Chennai -> Chennai technicians,
-        // Madurai Head Office / Showroom-Madurai / Dhalavaipuram -> Madurai technicians
+        // The Assignee list follows the Branch: that branch's technicians + its
+        // Chief Technician(s). The core team is auto-assigned, never offered.
         const branchSelect = bodyEl.querySelector('[data-fieldname="custom_branch"]');
         if (assigneeField && branchSelect) {
             let branchRequest = 0;
@@ -916,7 +924,7 @@
                     return;
                 }
                 try {
-                    const resp = await fetch(`/api/method/vin_chakra.technician_api.get_branch_agents?branch=${encodeURIComponent(branch)}`, {
+                    const resp = await fetch(`/api/method/vin_chakra.api.get_branch_agents?branch=${encodeURIComponent(branch)}`, {
                         cache: 'no-store',
                         headers: { 'X-Frappe-CSRF-Token': getCsrfToken() }
                     });
@@ -928,7 +936,7 @@
                     if (requestId === branchRequest) assigneeField.setAllowed(null);
                 }
 
-                // Chips: the region's Chief Technician(s), as the server will assign on save
+                // Chips: the branch's Chief Technician(s) + core team, as the server will assign on save
                 try {
                     const resp2 = await fetch(`/api/method/vin_chakra.api.get_branch_assignee_preview?branch=${encodeURIComponent(branch)}`, {
                         cache: 'no-store',

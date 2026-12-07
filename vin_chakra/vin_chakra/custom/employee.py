@@ -2,22 +2,63 @@ import re
 
 import frappe
 from frappe import _
-from frappe.desk.form.assign_to import add as add_assignment
+from frappe.desk.form.assign_to import add as add_assign
 from frappe.desk.form.assign_to import set_status as set_assignment_status
 
 ABBR_PATTERN = re.compile(r"[A-Z]{2}")
 
-# Assigned to every new ticket with the Branch's Chief Technician(s), and unassigned once a
-# technician is assigned unless that technician's Employee has 'Assign Core Team' ticked.
-CORE_ASSIGNEES = [
-    "Administrator",
-    "ponsakthivel@vintrosys.com",  # ERP Admin
-    "vp7977273@gmail.com",  # Vishnu
-    "ceo@sreechakrasewing.com",  # CEO
-    "frontofficescs04@gmail.com",  # Arockya
-]
-CORE_TEAM_FIELD = "custom_assign_core_team"  # Employee checkbox "Assign Core Team"
+# Core team: the Active Employees with "Assign to Core Team" ticked on the Employee page. Only
+# they are assigned (by vin_chakra.api.enforce_branch_assignment) to a new ticket, together with
+# that branch's Chief Technician. Tick or untick the box to add or remove someone. They stay
+# assigned when a technician takes the ticket, and they cannot be assigned by hand.
+CORE_TEAM_FIELD = "custom_assign_to_core_team"
 TICKET_DOCTYPES = ["HD Ticket"]
+
+
+def get_core_assignees() -> list:
+    """Users of Active Employees with "Assign to Core Team" ticked (enabled users or not)."""
+    return sorted(set(frappe.get_all(
+        "Employee",
+        filters={CORE_TEAM_FIELD: 1, "status": "Active", "user_id": ["is", "set"]},
+        pluck="user_id",
+    )))
+
+
+def get_enabled_core_assignees() -> list:
+    """The ticked Employees whose User is enabled: the ones actually assigned."""
+    core = get_core_assignees()
+    enabled = set(frappe.get_all("User", filters={"name": ["in", core or [""]], "enabled": 1}, pluck="name"))
+    return [u for u in core if u in enabled]
+
+
+def assign_users_to_ticket(ticket_name: str, users: list, doctype: str = "HD Ticket") -> None:
+    """Assign `users` to the ticket, skipping those already assigned. Runs as Administrator
+    with the core_team_assigning flag, so it works for Guest-created tickets, is not refused
+    by block_core_team_assignment and does not trigger the technician hand-over."""
+    original_user = frappe.session.user
+    previous = (frappe.flags.get("core_team_assigning"), frappe.flags.get("in_auto_assignment"))
+    frappe.set_user("Administrator")
+    frappe.flags.core_team_assigning = True
+    frappe.flags.in_auto_assignment = True
+    try:
+        current = set(get_open_assignees(doctype, ticket_name))
+        for user in users:
+            if not user or user in current:
+                continue
+            try:
+                add_assign({"assign_to": [user], "doctype": doctype, "name": ticket_name})
+                current.add(user)
+            except Exception:
+                frappe.log_error(frappe.get_traceback(), f"Ticket auto-assign failed: {user}")
+    finally:
+        frappe.flags.core_team_assigning, frappe.flags.in_auto_assignment = previous
+        frappe.set_user(original_user)
+
+
+def assign_core_team(ticket_name: str, doctype: str = "HD Ticket") -> None:
+    """Assign the core team (Employees with "Assign to Core Team" ticked) to a ticket. Can be called
+    from anywhere, e.g. api.enforce_branch_assignment on ticket create."""
+    assign_users_to_ticket(ticket_name, get_enabled_core_assignees(), doctype)
 
 
 def normalize_abbr(value: str | None) -> str:
@@ -87,51 +128,32 @@ def get_ticket_technicians(assignees):
     """The technicians among `assignees`: not core team, not Chief Technician / manager."""
     from vin_chakra.vin_chakra.custom.hd_ticket import _is_technician
 
-    return [u for u in assignees if u and u not in CORE_ASSIGNEES and _is_technician(u)]
+    core = set(get_core_assignees())
+    return [u for u in assignees if u and u not in core and _is_technician(u)]
 
 
-def wants_core_team(technicians):
-    """True when one of `technicians` is an Employee with 'Assign Core Team' ticked."""
-    return bool(technicians) and bool(
-        frappe.db.exists("Employee", {"user_id": ("in", technicians), CORE_TEAM_FIELD: 1})
+def block_core_team_assignment(todo, method=None):
+    """ToDo before_insert: the core team is assigned only by enforce_branch_assignment
+    (flag core_team_assigning). A manual assignment is refused; one made by an Assignment
+    Rule or other automation is dropped quietly so ticket creation is not blocked."""
+    if todo.reference_type not in TICKET_DOCTYPES or todo.status != "Open":
+        return
+    if frappe.flags.get("core_team_assigning") or todo.allocated_to not in get_core_assignees():
+        return
+    if todo.get("assignment_rule") or frappe.flags.get("in_auto_assignment"):
+        todo.status = "Cancelled"
+        return
+    frappe.throw(
+        _("{0} is in the core team and cannot be assigned to tickets.").format(
+            frappe.utils.get_fullname(todo.allocated_to)
+        ),
+        title=_("Not Allowed"),
     )
 
 
-def add_core_team(reference_type, reference_name, description=None):
-    """Assign the enabled core team members not yet on the document. Returns the users added."""
-    users = frappe.get_all("User", filters={"name": ("in", CORE_ASSIGNEES), "enabled": 1}, pluck="name")
-    missing = set(CORE_ASSIGNEES) - set(users)
-    if missing:
-        frappe.log_error(
-            title="Core team assignment: users missing/disabled",
-            message=f"{reference_name}: {', '.join(sorted(missing))}",
-        )
-
-    current = get_open_assignees(reference_type, reference_name)
-    to_assign = [u for u in users if u not in current]
-    if not to_assign:
-        return []
-
-    previous = frappe.flags.get("core_team_assigning")
-    frappe.flags.core_team_assigning = True
-    try:
-        add_assignment(
-            {
-                "doctype": reference_type,
-                "name": reference_name,
-                "assign_to": to_assign,
-                "description": description or _("Core team assignment"),
-            }
-        )
-    finally:
-        frappe.flags.core_team_assigning = previous
-    return to_assign
-
-
 def hand_over_to_technician(reference_type, reference_name, description=None):
-    """Once a technician is on the ticket, the Chief Technician(s) and the core team
-    (CEO, ERP Admin, Administrator, Vishnu, Arockya) are unassigned. The core team stays,
-    or is added back, only when one of the technicians has 'Assign Core Team' ticked."""
+    """Once a technician is on the ticket, the Chief Technicians (and anyone else who is not
+    a technician) are unassigned. The core team stays assigned."""
     if frappe.flags.get("core_team_assigning"):
         return
 
@@ -140,8 +162,10 @@ def hand_over_to_technician(reference_type, reference_name, description=None):
     if not technicians:
         return
 
-    keep_core = wants_core_team(technicians)
-    to_remove = [u for u in current if u not in technicians and not (keep_core and u in CORE_ASSIGNEES)]
+    core = set(get_core_assignees())
+    to_remove = [u for u in current if u not in technicians and u not in core]
+    if not to_remove:
+        return
 
     previous = (frappe.flags.get("core_team_assigning"), frappe.flags.get("in_auto_assignment"))
     # in_auto_assignment: validate_todo_assignment must not block these system changes
@@ -150,8 +174,6 @@ def hand_over_to_technician(reference_type, reference_name, description=None):
     try:
         for user in to_remove:
             set_assignment_status(reference_type, reference_name, assign_to=user, status="Cancelled", ignore_permissions=True)
-        if keep_core:
-            add_core_team(reference_type, reference_name, description)
     finally:
         frappe.flags.core_team_assigning, frappe.flags.in_auto_assignment = previous
 

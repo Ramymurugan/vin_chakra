@@ -699,3 +699,358 @@ function show_previous_quotations_dialog(frm, row) {
 
 	d.show();
 }
+
+// ═══ Quotation Version History ═══════════════════════════════════════════════
+// Quotation — customer lock + version history (snapshots stored server side on every save).
+// Server side: vin_chakra/utils/quotation.py (Version History section)
+(function () {
+	var QS_TABLE = "custom_version_history";
+	var QS_API = "vin_chakra.utils.quotation.";
+	var QS_LOCKED_FIELDS = ["quotation_to", "party_name"];
+
+	// Top-level fields never restored from a snapshot
+	var QS_SKIP_FIELDS = [
+		"name", "owner", "creation", "modified", "modified_by", "docstatus", "idx", "doctype",
+		"parent", "parentfield", "parenttype", "naming_series", "amended_from", "status",
+		"quotation_to", "party_name", "customer_name", "workflow_state", QS_TABLE,
+		"_user_tags", "_comments", "_assign", "_liked_by", "_seen",
+	];
+	// Child row keys never copied on restore
+	var QS_SKIP_ROW_KEYS = [
+		"name", "owner", "creation", "modified", "modified_by", "docstatus", "idx", "doctype",
+		"parent", "parentfield", "parenttype",
+	];
+
+	var esc = function (v) {
+		return frappe.utils.escape_html(v == null ? "" : String(v));
+	};
+
+	var QS_HTML = "custom_version_history_html";
+
+	frappe.ui.form.on("Quotation", {
+		refresh: function (frm) {
+			qs_lock_customer(frm);
+			qs_setup_history_table(frm);
+			qs_render_history_tab(frm);
+
+			if (!frm.is_new()) {
+				frm.add_custom_button(__("Version History"), function () {
+					// Opens the Version History tab of this same Quotation
+					frm.scroll_to_field(QS_HTML);
+				});
+			}
+		},
+		onload_post_render: function (frm) {
+			qs_lock_customer(frm);
+		},
+	});
+
+	// ── 1. Customer lock ────────────────────────────────────────────────────
+	function qs_lock_customer(frm) {
+		var editable = frm.is_new();
+		QS_LOCKED_FIELDS.forEach(function (f) {
+			if (frm.fields_dict[f]) frm.toggle_enable(f, editable);
+		});
+		if (!editable && frm.fields_dict.party_name) {
+			frm.set_df_property("party_name", "description", __("Customer is locked after the Quotation is created."));
+		}
+	}
+
+	// History table is system-managed: no manual add/delete/edit
+	function qs_setup_history_table(frm) {
+		if (!frm.fields_dict[QS_TABLE]) return;
+		frm.set_df_property(QS_TABLE, "read_only", 1);
+		frm.set_df_property(QS_TABLE, "cannot_add_rows", 1);
+		frm.set_df_property(QS_TABLE, "cannot_delete_rows", 1);
+	}
+
+	// ── 3. Version History tab: every saved version of THIS quotation ─────
+	function qs_render_history_tab(frm) {
+		var field = frm.fields_dict[QS_HTML];
+		if (!field) return;
+		var $list = field.$wrapper;
+		if (frm.is_new()) {
+			$list.html(`<div class="text-muted p-3">${__("Versions are recorded after the first save.")}</div>`);
+			return;
+		}
+
+		// Bind once per wrapper: refresh re-renders the content, not the handlers
+		if (!$list.data("qs-bound")) {
+			$list.data("qs-bound", 1);
+			$list.on("click", ".qs-view", function () {
+				qs_view_version(frm, cint($(this).attr("data-v")));
+			});
+			$list.on("click", ".qs-restore", function () {
+				qs_restore_version(frm, cint($(this).attr("data-v")));
+			});
+			$list.on("click", ".qs-dl", function () {
+				qs_download(frm.doc.name, cint($(this).attr("data-v")), "pdf");
+			});
+			$list.on("change", ".qs-pick", function () {
+				// Keep at most two ticked
+				var $checked = $list.find(".qs-pick:checked");
+				if ($checked.length > 2) $list.find(".qs-pick").not(this).filter(":checked").first().prop("checked", false);
+			});
+			$list.on("click", ".qs-compare-picked", function () {
+				var v = $list.find(".qs-pick:checked").map(function () { return cint($(this).attr("data-v")); }).get();
+				if (v.length !== 2) {
+					frappe.msgprint(__("Tick exactly two versions in the list, then click Compare Selected."));
+					return;
+				}
+				qs_compare(frm.doc.name, v[0], v[1]);
+			});
+		}
+
+		var name = frm.doc.name;
+		$list.html(`<div class="text-muted p-3">${__("Loading...")}</div>`);
+		frappe.call({
+			method: QS_API + "get_versions",
+			args: { quotation: name },
+			callback: function (r) {
+				// The user may have moved to another Quotation meanwhile
+				if (frm.doc.name !== name) return;
+				$list.html(qs_history_table(frm, r.message || []));
+			},
+		});
+	}
+
+	function qs_history_table(frm, rows) {
+		if (!rows.length) return `<div class="text-muted p-3">${__("No versions saved yet.")}</div>`;
+		var can_restore = frm.doc.docstatus === 0 && frappe.model.can_write("Quotation", frm.doc.name);
+
+		var html = `<div class="d-flex justify-content-between align-items-center mb-2">
+			<div class="text-muted small">${__("Every save of this quotation is kept as a version. Older versions never change.")}</div>
+			<button class="btn btn-xs btn-default qs-compare-picked"
+				title="${__("Tick two versions to compare them")}">${__("Compare Selected")}</button>
+		</div>
+		<div class="table-responsive"><table class="table table-bordered table-sm">
+			<thead><tr>
+				<th style="width:30px"></th>
+				<th style="width:110px">${__("Version")}</th>
+				<th style="width:70px" class="text-right">${__("Items")}</th>
+				<th style="width:130px" class="text-right">${__("Grand Total")}</th>
+				<th style="width:150px">${__("Saved On")}</th>
+				<th style="width:140px">${__("Saved By")}</th>
+				<th style="width:260px">${__("Actions")}</th>
+			</tr></thead><tbody>`;
+
+		// Newest on top: the current version is the one people look at most
+		rows.slice().reverse().forEach(function (r) {
+			var data = `data-v="${cint(r.version_no)}"`;
+			html += `<tr${r.is_latest ? ' style="background:var(--green-highlight-color, #f0fff4)"' : ""}>
+				<td><input type="checkbox" class="qs-pick" ${data}></td>
+				<td><b>${__("Version {0}", [cint(r.version_no)])}</b>${r.is_latest ? `<br><span class="indicator-pill green">${__("Current")}</span>` : ""}</td>
+				<td class="text-right">${cint(r.items)}</td>
+				<td class="text-right">${esc(format_currency(r.grand_total, r.currency))}</td>
+				<td style="white-space:nowrap">${esc(frappe.datetime.str_to_user(r.version_date))}</td>
+				<td>${esc(r.saved_by_name || r.saved_by)}</td>
+				<td style="white-space:nowrap">
+					<button class="btn btn-xs btn-default qs-view" ${data}>${__("View")}</button>
+					<button class="btn btn-xs btn-default qs-dl" ${data}>${__("PDF")}</button>
+					${can_restore && !r.is_latest ? `<button class="btn btn-xs btn-primary qs-restore" ${data}>${__("Restore")}</button>` : ""}
+				</td>
+			</tr>`;
+		});
+		return html + "</tbody></table></div>";
+	}
+
+	function qs_view_version(frm, version_no) {
+		var can_restore = frm.doc.docstatus === 0 && frappe.model.can_write("Quotation", frm.doc.name);
+		frappe.call({
+			method: QS_API + "get_version_html",
+			args: { quotation: frm.doc.name, version_no: version_no },
+			callback: function (r) {
+				var opts = {
+					title: __("{0} — Version {1}", [frm.doc.name, version_no]),
+					size: "extra-large",
+					fields: [{ fieldtype: "HTML", fieldname: "preview" }],
+					primary_action_label: __("Download PDF"),
+					primary_action: function () {
+						qs_download(frm.doc.name, version_no, "pdf");
+					},
+				};
+				if (can_restore) {
+					opts.secondary_action_label = __("Restore this Version");
+					opts.secondary_action = function () {
+						v.hide();
+						qs_restore_version(frm, version_no);
+					};
+				}
+				var v = new frappe.ui.Dialog(opts);
+				// Server renders this from a Jinja template with autoescape
+				v.get_field("preview").$wrapper.html(r.message || "");
+				v.show();
+			},
+		});
+	}
+
+	// ── Compare two versions ────────────────────────────────────────────────
+	// other_version_no empty = the version just before `version_no`
+	function qs_compare(quotation, version_no, other_version_no) {
+		frappe.call({
+			method: QS_API + "compare_versions",
+			args: {
+				quotation: quotation,
+				version_no: version_no,
+				other_version_no: other_version_no || null,
+			},
+			freeze: true,
+			callback: function (r) {
+				if (!r.message) return;
+				var c = r.message;
+				var dlg = new frappe.ui.Dialog({
+					title: __("{0}: Version {1} → Version {2}", [esc(quotation), cint(c.from.version_no), cint(c.to.version_no)]),
+					size: "extra-large",
+					fields: [{ fieldtype: "HTML", fieldname: "diff" }],
+				});
+				dlg.get_field("diff").$wrapper.html(qs_render_compare(c));
+				dlg.show();
+			},
+		});
+	}
+
+	function qs_render_compare(c) {
+		var OLD = "background:var(--red-highlight-color, #fdecea)";
+		var NEW = "background:var(--green-highlight-color, #e8f5e9)";
+		var head = function (h, tag) {
+			return `<div class="col-sm-6"><div class="text-muted small">${tag}</div>
+				<b>${__("Version {0}", [cint(h.version_no)])}</b>
+				<div class="small">${esc(frappe.datetime.str_to_user(h.version_date))} · ${esc(h.saved_by)}</div>
+				</div>`;
+		};
+		var html = `<div class="row mb-3">${head(c.from, __("From (older)"))}${head(c.to, __("To (newer)"))}</div>`;
+
+		// Totals
+		html += `<h6>${__("Totals")}</h6><table class="table table-bordered table-sm">
+			<thead><tr><th></th><th class="text-right">${label_old()}</th><th class="text-right">${label_new()}</th></tr></thead><tbody>`;
+		c.totals.forEach(function (t) {
+			if (!t.old && !t.new) return;
+			html += `<tr${t.changed ? ' style="font-weight:bold"' : ""}><td>${esc(t.label)}</td>
+				<td class="text-right" style="${t.changed ? OLD : ""}">${esc(t.old)}</td>
+				<td class="text-right" style="${t.changed ? NEW : ""}">${esc(t.new)}</td></tr>`;
+		});
+		html += "</tbody></table>";
+
+		// Items / taxes
+		html += rows_table(__("Items"), c.items);
+		if (c.taxes.length) html += rows_table(__("Taxes"), c.taxes);
+
+		// Other fields
+		html += `<h6>${__("Other Fields")}</h6>`;
+		if (!c.fields.length) {
+			html += `<div class="text-muted small mb-3">${__("No other fields changed.")}</div>`;
+		} else {
+			html += `<table class="table table-bordered table-sm"><thead><tr><th style="width:25%">${__("Field")}</th>
+				<th>${label_old()}</th><th>${label_new()}</th></tr></thead><tbody>`;
+			c.fields.forEach(function (f) {
+				html += `<tr><td>${esc(f.label)}</td><td style="${OLD}">${esc(f.old)}</td><td style="${NEW}">${esc(f.new)}</td></tr>`;
+			});
+			html += "</tbody></table>";
+		}
+		return html;
+
+		function label_old() { return __("v{0}", [esc(c.from.version_no)]); }
+		function label_new() { return __("v{0}", [esc(c.to.version_no)]); }
+
+		function rows_table(title, rows) {
+			var counts = { added: 0, removed: 0, changed: 0 };
+			rows.forEach(function (r) { if (counts[r.status] != null) counts[r.status]++; });
+			var badge = { added: "green", removed: "red", changed: "orange", unchanged: "gray" };
+			var badge_label = { added: __("Added"), removed: __("Removed"), changed: __("Changed"), unchanged: __("Same") };
+
+			var out = `<h6>${title} <span class="text-muted small">(${__("{0} added, {1} removed, {2} changed", [counts.added, counts.removed, counts.changed])})</span></h6>`;
+			if (!rows.length) return out + `<div class="text-muted small mb-3">${__("None")}</div>`;
+			var cols = rows[0].cells.map(function (x) { return x.label; });
+			out += `<div class="table-responsive"><table class="table table-bordered table-sm"><thead><tr>
+				<th></th><th>${title}</th>${cols.map(function (l) { return `<th>${esc(l)}</th>`; }).join("")}</tr></thead><tbody>`;
+			rows.forEach(function (r) {
+				var row_style = r.status === "added" ? NEW : r.status === "removed" ? OLD + ";text-decoration:line-through" : "";
+				out += `<tr style="${row_style}"><td><span class="indicator-pill ${badge[r.status]}">${badge_label[r.status]}</span></td>
+					<td>${esc(r.label)}</td>`;
+				r.cells.forEach(function (cell) {
+					if (cell.changed) {
+						out += `<td><span style="${OLD};text-decoration:line-through">${esc(cell.old)}</span><br>
+							<span style="${NEW};font-weight:bold">${esc(cell.new)}</span></td>`;
+					} else {
+						out += `<td>${esc(r.status === "removed" ? cell.old : cell.new)}</td>`;
+					}
+				});
+				out += "</tr>";
+			});
+			return out + "</tbody></table></div>";
+		}
+	}
+
+	// ── 5. Download PDF ─────────────────────────────────────────────────────
+	function qs_download(quotation, version_no, fmt) {
+		var url = "/api/method/" + QS_API + "download_version?" + $.param({
+			quotation: quotation,
+			version_no: version_no,
+			fmt: fmt,
+		});
+		window.open(url, "_blank");
+	}
+
+	// ── 4. Restore an older version into this same Quotation ───────────────
+	// Loads it into the form; saving then records it as a new version, so the
+	// versions in between are kept.
+	function qs_restore_version(frm, version_no) {
+		if (frm.doc.docstatus !== 0) {
+			frappe.msgprint(__("Only draft Quotations can be restored."));
+			return;
+		}
+		frappe.confirm(
+			__("Load Version {0} into this Quotation? Current values (except Customer) will be replaced. Review and Save to keep it; it is then saved as a new version.", [version_no]),
+			function () {
+				frappe.call({
+					method: QS_API + "get_version_snapshot",
+					args: { quotation: frm.doc.name, version_no: version_no },
+					freeze: true,
+					callback: function (r) {
+						if (!r.message || !r.message.snapshot) return;
+						qs_apply_snapshot(frm, r.message.snapshot);
+						frappe.show_alert({
+							message: __("Version {0} loaded. Click Save to keep it.", [version_no]),
+							indicator: "green",
+						}, 7);
+					},
+				});
+			}
+		);
+	}
+
+	function qs_apply_snapshot(frm, snap) {
+		var meta_fields = frappe.get_meta("Quotation").fields;
+
+		meta_fields.forEach(function (df) {
+			var f = df.fieldname;
+			if (QS_SKIP_FIELDS.indexOf(f) !== -1) return;
+			if (frappe.model.no_value_type.indexOf(df.fieldtype) !== -1 && !frappe.model.table_fields.includes(df.fieldtype)) return;
+			if (!(f in snap)) return;
+
+			if (frappe.model.table_fields.includes(df.fieldtype)) {
+				frm.clear_table(f);
+				(snap[f] || []).forEach(function (src) {
+					var child = frm.add_child(f);
+					Object.keys(src).forEach(function (k) {
+						if (QS_SKIP_ROW_KEYS.indexOf(k) === -1 && k.indexOf("__") !== 0) child[k] = src[k];
+					});
+				});
+			} else {
+				// Direct assignment: avoid triggering field events (price refetch, etc.)
+				frm.doc[f] = snap[f];
+			}
+		});
+
+		frm.refresh_fields();
+		try {
+			if (frm.cscript && typeof frm.cscript.calculate_taxes_and_totals === "function") {
+				frm.cscript.calculate_taxes_and_totals();
+			}
+		} catch (e) {
+			console.warn("[Quotation Restore] totals recalculation failed", e);
+		}
+		frm.dirty();
+		frm.refresh_fields();
+	}
+})();

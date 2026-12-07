@@ -1287,9 +1287,11 @@ class ChiefTechnicianDashboard {
             self.clear_map_filters();
         });
 
-        // Redirect to raise ticket page
+        // Go to the Customer list and open the New Customer quick entry dialog
         this.wrapper.on("click", "#ct-btn-raise-ticket", function () {
-            window.location.href = "/ticket-support";
+            frappe.set_route("List", "Customer").then(() => {
+                frappe.new_doc("Customer");
+            });
         });
 
         // Attendance location map popup click
@@ -1497,7 +1499,7 @@ class ChiefTechnicianDashboard {
         if (!is_resolved) return null;
         let assignees = [];
         try { assignees = JSON.parse(t._assign || "[]"); } catch (e) { assignees = []; }
-        // Skip the core team (kept on tickets of flagged technicians) to name the technician
+        // Skip the core team (auto-assigned to every ticket) to name the technician
         let core = this.core_users || new Set();
         let user = assignees.find(u => !core.has(u)) || assignees[0];
         if (!user) return null;

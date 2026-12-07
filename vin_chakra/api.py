@@ -9,19 +9,18 @@ from frappe.desk.form.assign_to import add as add_assign
 
 from vin_chakra.vin_chakra.custom.hd_ticket import _is_technician
 from vin_chakra.vin_chakra.custom.employee import (
-	CORE_ASSIGNEES,
-	add_core_team,
+	assign_core_team,
+	assign_users_to_ticket,
+	get_core_assignees,
+	get_enabled_core_assignees,
 	get_ticket_technicians,
 	hand_over_to_technician,
 )
 
 REGION_FIELD = "custom_region"
 
-# Never removed from a ticket and always assignable, whatever the branch.
-# Add the CEO / core team emails here if they must stay on every ticket.
-
-ALWAYS_ELIGIBLE_USERS = set(CORE_ASSIGNEES)
-ALWAYS_ELIGIBLE_ROLES = {"Agent Manager", "System Manager"}
+# Core team (employee.get_core_assignees: Employees with "Assign to Core Team" ticked): assigned to every ticket with a Branch, together with the branch's Chief
+# Technician (see enforce_branch_assignment), never offered in the Assignee picker.
 TECHNICIAN_ROLES = ("Agent", "TP Agent", "Chief Technician")
 CHIEF_TECHNICIAN_ROLE = "Chief Technician"
 
@@ -656,22 +655,19 @@ def get_user_regions(user):
 	return {r for r in (get_branch_region(p.get("doc")) for p in perms) if r}
 
 
-def is_user_eligible(user, branch):
-	"""Ticket branch-oda region-ku intha user assign aaga mudiyuma?"""
-	region = get_branch_region(branch)
-	if not region:
-		return True   # region set pannala na restrict pannala
-	if user in ALWAYS_ELIGIBLE_USERS:
-		return True
-	if ALWAYS_ELIGIBLE_ROLES & set(frappe.get_roles(user)):
-		return True
-	return region in get_user_regions(user)
+def get_user_branches(user):
+	"""The user's branches: the active Employee's branch, else their Branch User Permissions."""
+	branch = frappe.db.get_value("Employee", {"user_id": user, "status": "Active"}, "branch")
+	if branch:
+		return {branch}
+	perms = frappe.permissions.get_user_permissions(user).get("Branch") or []
+	return {p.get("doc") for p in perms if p.get("doc")}
 
 
 def get_region_chief_technicians(branch):
 	"""Enabled Chief Technicians of the ticket Branch's region. Same region rule as
-	is_user_eligible (Employee branch, else Branch User Permission), but strict: a Chennai
-	Chief Technician who is also System Manager is NOT picked for a Madurai ticket."""
+	get_user_regions (Employee branch, else Branch User Permission). The core team is never
+	picked, even with the Chief Technician role."""
 	region = get_branch_region(branch)
 	if not region:
 		return []
@@ -687,56 +683,96 @@ def get_region_chief_technicians(branch):
 		filters={"name": ["in", chiefs or [""]], "enabled": 1},
 		pluck="name",
 	)
+	core = set(get_core_assignees())
 	return sorted(
 		u for u in enabled
-		if u not in ("Administrator", "Guest") and region in get_user_regions(u)
+		if u not in ("Administrator", "Guest") and u not in core and region in get_user_regions(u)
 	)
 
 
-def get_eligible_users(branch):
-	"""Same-region technicians + CEO / ERP Admin / Administrator."""
-	roles = list(set(TECHNICIAN_ROLES) | ALWAYS_ELIGIBLE_ROLES)
-	users = set(frappe.get_all("Has Role", filters={"role": ["in", roles], "parenttype": "User"},
-							   pluck="parent", distinct=True))
-	users |= ALWAYS_ELIGIBLE_USERS
-	enabled = set(frappe.get_all("User", filters={"name": ["in", list(users)], "enabled": 1}, pluck="name"))
-	return sorted(u for u in enabled if is_user_eligible(u, branch))
+def get_branch_chief_technicians(branch):
+	"""The Chief Technicians assigned to a ticket of `branch`: the branch's own chiefs (whose
+	Employee branch, else Branch User Permission, is `branch`) plus every other chief of the
+	branch's region (get_region_chief_technicians). Never the core team."""
+	if not branch:
+		return []
+	chiefs = frappe.get_all(
+		"Has Role",
+		filters={"role": CHIEF_TECHNICIAN_ROLE, "parenttype": "User"},
+		pluck="parent",
+		distinct=True,
+	)
+	enabled = frappe.get_all("User", filters={"name": ["in", chiefs or [""]], "enabled": 1}, pluck="name")
+	core = set(get_core_assignees())
+	own = sorted(
+		u for u in enabled
+		if u not in ("Administrator", "Guest") and u not in core and branch in get_user_branches(u)
+	)
+	return list(dict.fromkeys(own + get_region_chief_technicians(branch)))
+
+
+def get_core_team_assignees():
+	"""Enabled core team users (Employees with "Assign to Core Team" ticked, see employee.py)."""
+	return get_enabled_core_assignees()
+
+
+def get_eligible_users(branch=None):
+	"""Users a ticket of `branch` can be assigned to: the technicians of the branch's region
+	(a branch without a Region: of the branch only) plus the branch's and region's Chief
+	Technicians. Never the core team (they are auto-assigned). Without a
+	branch: every technician and Chief Technician (still not the core team)."""
+	users = set(frappe.get_all(
+		"Has Role", filters={"role": ["in", list(TECHNICIAN_ROLES)], "parenttype": "User"},
+		pluck="parent", distinct=True,
+	))
+	users -= set(get_core_assignees()) | {"Administrator", "Guest"}
+	users = set(frappe.get_all("User", filters={"name": ["in", list(users) or [""]], "enabled": 1}, pluck="name"))
+	# An HD Agent switched off in Helpdesk is not offered
+	users -= set(frappe.get_all("HD Agent", filters={"is_active": 0}, pluck="name"))
+	if not branch:
+		return sorted(users)
+
+	chiefs = set(get_branch_chief_technicians(branch))
+	chief_role_users = set(frappe.get_all(
+		"Has Role", filters={"role": CHIEF_TECHNICIAN_ROLE, "parenttype": "User"}, pluck="parent", distinct=True,
+	))
+	region = get_branch_region(branch)
+	if region:
+		technicians = {u for u in users - chief_role_users if region in get_user_regions(u)}
+	else:
+		technicians = {u for u in users - chief_role_users if branch in get_user_branches(u)}
+	return sorted(technicians | chiefs)
 
 
 @frappe.whitelist()
-def get_branch_agents(branch=None):
-	"""Users the popup's Assignee list may offer for a ticket of `branch`."""
+def get_branch_agents(branch: str | None = None) -> list:
+	"""Assignee options for a ticket of `branch` (the popup refreshes its list with these
+	when the Branch is changed): the technicians of the branch's region and the branch's and
+	region's Chief Technicians."""
 	if not branch:
 		return []
-	return get_eligible_users(branch)
+	return [{"value": u, "label": frappe.utils.get_fullname(u)} for u in get_eligible_users(branch)]
 
 @frappe.whitelist()
 def get_branch_assignee_preview(branch: str = None) -> dict:
-	"""Popup preview when the Branch is changed (before Save): the region's Chief
-	Technicians and the core team, who will all be assigned on save."""
+	"""Popup preview when the Branch is changed (before Save): the branch's Chief
+	Technician(s) and the core team, who will be assigned on save."""
 	if not branch:
 		return {"chiefs": [], "keep": []}
+	label = lambda u: {"value": u, "label": frappe.utils.get_fullname(u)}
 	return {
-		"chiefs": [
-			{"value": u, "label": frappe.utils.get_fullname(u)}
-			for u in get_region_chief_technicians(branch)
-		],
-		"keep": [
-			{"value": u, "label": frappe.utils.get_fullname(u)}
-			for u in CORE_ASSIGNEES
-			if frappe.db.get_value("User", u, "enabled")
-		],
+		"chiefs": [label(u) for u in get_branch_chief_technicians(branch)],
+		"keep": [label(u) for u in get_core_team_assignees()],
 	}
 
 def enforce_branch_assignment(doc, method=None):
 	"""HD Ticket after_insert / on_update.
-	- On create or Branch change: everyone except the region's Chief Technicians and the
-	  core team is removed, and the region's chiefs (Chennai -> Chennai chief, Madurai ->
-	  Madurai chief) plus the core team (CEO, ERP Admin, Administrator, Vishnu, Arockya)
-	  are assigned.
-	- Other saves: while no technician is assigned, missing chiefs are added back. Once a
-	  technician is assigned the ticket is theirs (see hand_over_to_technician), so nothing
-	  is added."""
+	- On create or Branch change: everyone except the core team (employee.get_core_assignees) and
+	  the branch's Chief Technician(s) is removed, and those are assigned. Branch chief = chief whose own branch is the ticket's branch, else
+	  the region's chiefs.
+	- Other saves: while no technician is assigned, missing chiefs / core team are added back.
+	  Once a technician is assigned the chief steps off (see hand_over_to_technician) and
+	  nothing is added."""
 	from helpdesk.api.doc import remove_assignments
 
 	branch = doc.get("custom_branch")
@@ -753,19 +789,19 @@ def enforce_branch_assignment(doc, method=None):
 	original_user = frappe.session.user
 	previous_flag = frappe.flags.get("core_team_assigning")
 	frappe.set_user("Administrator")
-	# A chief added here must not pull in the 4 core members through the ToDo hook
+	# A chief added here must not trigger the technician hand-over in the ToDo hook
 	frappe.flags.core_team_assigning = True
 	try:
 		if not reset and get_ticket_technicians(assigned()):
 			return
 
-		chiefs = get_region_chief_technicians(branch)
+		chiefs = get_branch_chief_technicians(branch)
+		wanted = get_core_team_assignees() + chiefs
 
 		if reset:
-			to_remove = [u for u in assigned() if u not in chiefs and u not in ALWAYS_ELIGIBLE_USERS]
+			to_remove = [u for u in assigned() if u not in wanted]
 			if to_remove:
 				remove_assignments(doctype="HD Ticket", name=doc.name, assignees=to_remove)
-			add_core_team("HD Ticket", doc.name, _("Ticket for Branch {0}").format(branch))
 
 		if not chiefs:
 			if reset:
@@ -774,35 +810,27 @@ def enforce_branch_assignment(doc, method=None):
 					message=f"Ticket {doc.name}: Branch {branch} (Region {get_branch_region(branch)}) has no enabled "
 					"Chief Technician. Check the Chief's Employee branch or Branch User Permission.",
 				)
-			return
 
-		current = assigned()
-		for user in chiefs:
-			if user in current:
-				continue
-			try:
-				add_assign({"assign_to": [user], "doctype": "HD Ticket", "name": doc.name})
-			except Exception:
-				frappe.log_error(frappe.get_traceback(), f"Branch auto-assign failed: {user}")
+		# Core team (employee.py: Employees with "Assign to Core Team" ticked), then the chiefs
+		assign_core_team(doc.name)
+		assign_users_to_ticket(doc.name, chiefs)
 	finally:
 		frappe.flags.core_team_assigning = previous_flag
 		frappe.set_user(original_user)
 
 
 def _get_assignable_agents(team: Optional[str], users: Optional[list] = None, branch: Optional[str] = None) -> list:
-	"""Active HD Agents the ticket can be assigned to. `branch` limits them to that
-	branch's region (plus CEO / ERP Admin / Administrator)."""
-	filters = [["is_active", "=", 1]]
+	"""Users the ticket can be assigned to: the technicians of `branch` and its Chief
+	Technician(s) (see get_eligible_users). Never the core team."""
+	eligible = set(get_eligible_users(branch))
 	restricted_team = _get_restricted_team(team)
 	if restricted_team:
-		members = frappe.get_all("HD Team Member", filters={"parent": restricted_team}, pluck="user")
-		filters.append(["name", "in", members or [""]])
+		eligible &= set(frappe.get_all("HD Team Member", filters={"parent": restricted_team}, pluck="user"))
 	if users is not None:
-		filters.append(["name", "in", users or [""]])
-	agents = frappe.get_all("HD Agent", filters=filters, fields=["name", "agent_name"], order_by="agent_name asc")
-	if branch:
-		agents = [a for a in agents if is_user_eligible(a.name, branch)]
-	return agents
+		eligible &= set(users)
+	names = dict(frappe.get_all("HD Agent", filters={"name": ["in", list(eligible) or [""]]}, fields=["name", "agent_name"], as_list=True))
+	agents = [frappe._dict(name=u, agent_name=names.get(u) or frappe.utils.get_fullname(u)) for u in eligible]
+	return sorted(agents, key=lambda a: (a.agent_name or a.name).lower())
 
 def _parse_user_ids(users: Union[list, str, None]) -> list:
 	"""De-duplicated User IDs from an assign/unassign list."""

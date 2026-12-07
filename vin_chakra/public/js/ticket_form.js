@@ -1254,12 +1254,16 @@
           const doctype = opts.doctype || 'Item';
 
           if (doctype === 'Customer') {
-            this._openCustomerQuickEntryModal({
-              initialName: input.value || '',
-              selectOpt: selectOpt,
-              wrap: wrap,
-              input: input
-            });
+            // Open Desk's New Customer dialog on the Customer list. After Save, Desk comes back
+            // here and the new customer is selected (see the Customer list script).
+            const customerTarget = { doctype: 'Customer', fieldname: cf.fieldname, rowIndex: null };
+            if (this._saveDraftToSession) {
+              this._saveDraftToSession(customerTarget);
+            }
+            sessionStorage.setItem('tk_return_to_ticket_support', '1');
+            sessionStorage.setItem('tk_quick_entry_target', JSON.stringify(customerTarget));
+            input.blur();
+            window.location.assign('/desk/chief-technician-dashboard/customer');
             return;
           }
 

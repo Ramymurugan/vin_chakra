@@ -7,9 +7,9 @@ frappe.ui.form.on("Sales Invoice", {
 		// Only store session keys when navigating FROM the technician portal
 		let ro = frappe.route_options || {};
 		if (ro.from_technician_portal || ro.ticket_name) {
-			if (ro.customer)              sessionStorage.setItem("tp_inv_customer", ro.customer);
-			if (ro.ticket_name)           sessionStorage.setItem("tp_inv_ticket",   ro.ticket_name);
-			if (ro.custom_mode_of_payment) sessionStorage.setItem("tp_inv_mop",    ro.custom_mode_of_payment);
+			if (ro.customer) sessionStorage.setItem("tp_inv_customer", ro.customer);
+			if (ro.ticket_name) sessionStorage.setItem("tp_inv_ticket", ro.ticket_name);
+			if (ro.custom_mode_of_payment) sessionStorage.setItem("tp_inv_mop", ro.custom_mode_of_payment);
 			if (ro.custom_nature_of_job || ro.nature_of_job || ro.ticket_type) {
 				sessionStorage.setItem("tp_inv_noj", ro.custom_nature_of_job || ro.nature_of_job || ro.ticket_type);
 			}
@@ -34,11 +34,11 @@ frappe.ui.form.on("Sales Invoice", {
 		let is_portal = sessionStorage.getItem("tp_inv_active") === "1";
 		if (!is_portal) return;
 
-		let customer   = sessionStorage.getItem("tp_inv_customer") || "";
-		let ticket     = sessionStorage.getItem("tp_inv_ticket")   || "";
-		let mop        = sessionStorage.getItem("tp_inv_mop")      || "";
-		let noj        = sessionStorage.getItem("tp_inv_noj")      || "";
-		let gst_str    = sessionStorage.getItem("tp_inv_gst");
+		let customer = sessionStorage.getItem("tp_inv_customer") || "";
+		let ticket = sessionStorage.getItem("tp_inv_ticket") || "";
+		let mop = sessionStorage.getItem("tp_inv_mop") || "";
+		let noj = sessionStorage.getItem("tp_inv_noj") || "";
+		let gst_str = sessionStorage.getItem("tp_inv_gst");
 
 		// Set scalar fields immediately
 		if (customer && frm.doc.customer !== customer) {
@@ -136,6 +136,17 @@ frappe.ui.form.on("Sales Invoice", {
 		toggle_service_charges(frm);
 		render_apply_button(frm);
 		update_service_charges_from_machines(frm);
+
+		// Installation invoices carry no GST and no mode of payment: clear any values set earlier
+		let val = (frm.doc.custom_nature_of_job || "").trim().toLowerCase();
+		if (val === "installation" && frm.doc.docstatus === 0) {
+			if (frm.doc.custom_gst_bill_required) {
+				frm.set_value("custom_gst_bill_required", 0); // also clears the GST tax rows via apply_gst_taxes
+			}
+			if (frm.doc.custom_mode_of_payment) {
+				frm.set_value("custom_mode_of_payment", "");
+			}
+		}
 	},
 
 	custom_gst_bill_required(frm) {
@@ -144,9 +155,9 @@ frappe.ui.form.on("Sales Invoice", {
 
 	// ─── SAVE / SUBMIT ─────────────────────────────────────────────────────────
 	before_save(frm) { remove_empty_item_rows(frm); },
-	validate(frm)    { remove_empty_item_rows(frm); },
-	after_save(frm)  { _clear_tp_session(); },
-	on_submit(frm)   { _clear_tp_session(); },
+	validate(frm) { remove_empty_item_rows(frm); },
+	after_save(frm) { _clear_tp_session(); },
+	on_submit(frm) { _clear_tp_session(); },
 
 	// ─── UPI QR BUTTON ─────────────────────────────────────────────────────────
 	custom_upi_qr_code(frm) {
@@ -186,10 +197,10 @@ frappe.ui.form.on("Sales Invoice", {
 
 // ─── MACHINE TYPE LIST CHILD TABLE EVENTS ──────────────────────────────────────
 frappe.ui.form.on("Machine type list", {
-	machine_type(frm)                    { update_service_charges_from_machines(frm); },
-	machine_quantity(frm)                { update_service_charges_from_machines(frm); },
-	custom_hd_ticket_machine__add(frm)   { update_service_charges_from_machines(frm); },
-	custom_hd_ticket_machine__remove(frm){ update_service_charges_from_machines(frm); }
+	machine_type(frm) { update_service_charges_from_machines(frm); },
+	machine_quantity(frm) { update_service_charges_from_machines(frm); },
+	custom_hd_ticket_machine__add(frm) { update_service_charges_from_machines(frm); },
+	custom_hd_ticket_machine__remove(frm) { update_service_charges_from_machines(frm); }
 });
 
 // ─── HELPERS ───────────────────────────────────────────────────────────────────
@@ -206,14 +217,14 @@ function _populate_machine_table(frm, machines) {
 
 	machines.forEach(function (m) {
 		let row = frm.add_child("custom_hd_ticket_machine_");
-		row.machine_type     = m.machine_type     || "";
-		row.machine_name     = m.machine_name     || "";
-		row.machine_brand    = m.machine_brand    || "";
+		row.machine_type = m.machine_type || "";
+		row.machine_name = m.machine_name || "";
+		row.machine_brand = m.machine_brand || "";
 		row.machine_quantity = m.machine_quantity || 1;
-		row.machine_problem  = m.machine_problem  || "";
+		row.machine_problem = m.machine_problem || "";
 		row.purchased_at_scs = m.purchased_at_scs || "";
-		row.purchase_year    = m.purchase_year    || "";
-		row.model_no         = m.model_no         || "";
+		row.purchase_year = m.purchase_year || "";
+		row.model_no = m.model_no || "";
 	});
 
 	frm.refresh_field("custom_hd_ticket_machine_");
@@ -297,7 +308,7 @@ function apply_gst_taxes(frm) {
 				let templates = r.message || [];
 				// Prefer the In-state template; fall back to first available
 				let preferred = templates.find(function (t) { return /in.?state/i.test(t.name); });
-				let template  = preferred || templates[0];
+				let template = preferred || templates[0];
 				if (template) {
 					if (frm.doc.taxes_and_charges !== template.name) {
 						frm.set_value("taxes_and_charges", template.name);
@@ -389,20 +400,20 @@ function apply_service_charges_to_items(frm) {
 	});
 
 	if (existing) {
-		frappe.model.set_value(existing.doctype, existing.name, "rate",   charge_amount);
+		frappe.model.set_value(existing.doctype, existing.name, "rate", charge_amount);
 		frappe.model.set_value(existing.doctype, existing.name, "amount", (flt(existing.qty) || 1) * charge_amount);
 		// Ensure mandatory fields are set even on existing row
-		if (!existing.uom)            frappe.model.set_value(existing.doctype, existing.name, "uom",               "Nos");
-		if (!existing.income_account)  frappe.model.set_value(existing.doctype, existing.name, "income_account",    "Service - SCSS");
+		if (!existing.uom) frappe.model.set_value(existing.doctype, existing.name, "uom", "Nos");
+		if (!existing.income_account) frappe.model.set_value(existing.doctype, existing.name, "income_account", "Service - SCSS");
 		if (!existing.conversion_factor) frappe.model.set_value(existing.doctype, existing.name, "conversion_factor", 1);
 	} else {
-		let row           = frm.add_child("items");
-		row.item_code     = "Ticket Service Charges";
-		row.item_name     = "Ticket Service Charges";
-		row.qty           = 1;
-		row.rate          = charge_amount;
-		row.amount        = charge_amount;
-		row.uom           = "Nos";
+		let row = frm.add_child("items");
+		row.item_code = "Ticket Service Charges";
+		row.item_name = "Ticket Service Charges";
+		row.qty = 1;
+		row.rate = charge_amount;
+		row.amount = charge_amount;
+		row.uom = "Nos";
 		row.conversion_factor = 1;
 		row.income_account = "Service - SCSS";
 	}
@@ -417,7 +428,7 @@ function apply_service_charges_to_items(frm) {
 	}
 
 	frappe.show_alert({
-		message:   __("Applied Service Charge ({0}) to Items table", [format_currency(charge_amount)]),
+		message: __("Applied Service Charge ({0}) to Items table", [format_currency(charge_amount)]),
 		indicator: "green"
 	});
 }
@@ -463,6 +474,10 @@ function toggle_service_charges(frm) {
 	let hide_due = val === "installation" || val === "service (warranty)";
 	frm.toggle_display("due_date", !hide_due);
 	frm.set_df_property("due_date", "reqd", hide_due ? 1 : 0);
+
+	// Hide GST Bill Required and Mode of Payment for Installation
+	let is_installation = val === "installation";
+	frm.toggle_display(["custom_gst_bill_required", "custom_mode_of_payment"], !is_installation);
 }
 
 function _render_pdf_attachment_badge(pdf_link, print_format) {
@@ -546,7 +561,7 @@ function _show_send_invoice_dialog(frm) {
 						default: selected_pf,
 						reqd: 1,
 						description: __("Choose the print format for the attached invoice PDF"),
-						change: function() {
+						change: function () {
 							let new_pf = (this.get_value() || "").trim();
 							if (!new_pf) return;
 							selected_pf = new_pf;
@@ -563,7 +578,7 @@ function _show_send_invoice_dialog(frm) {
 									print_format: new_pf
 								},
 								freeze: false,
-								callback: function(r) {
+								callback: function (r) {
 									if (r.message && r.message.pdf_link) {
 										res.pdf_link = r.message.pdf_link;
 										if (d.fields_dict.pdf_badge_html) {
@@ -573,7 +588,7 @@ function _show_send_invoice_dialog(frm) {
 										}
 									}
 								},
-								error: function(err) {
+								error: function (err) {
 									// Preserve user's format selection without throwing modal
 								}
 							});
@@ -592,9 +607,9 @@ function _show_send_invoice_dialog(frm) {
 								${res.send_mode === 'Template Message' ? __('Template Parameters Preview:') : __('Message Text Preview:')}
 							</label>
 							<div style="background:#f9fafb; border:1px solid #e5e7eb; border-radius:6px; padding:10px; font-size:13px; white-space:pre-wrap; max-height:160px; overflow-y:auto; color:#1f2937;">
-								${res.send_mode === 'Template Message' ? 
-									`<ol style="padding-left:18px; margin:0;">${(res.param_values || []).map(p => `<li><strong>${frappe.utils.escape_html(p)}</strong></li>`).join('')}</ol>` : 
-									frappe.utils.escape_html(res.rendered_text)}
+								${res.send_mode === 'Template Message' ?
+								`<ol style="padding-left:18px; margin:0;">${(res.param_values || []).map(p => `<li><strong>${frappe.utils.escape_html(p)}</strong></li>`).join('')}</ol>` :
+								frappe.utils.escape_html(res.rendered_text)}
 							</div>
 						`
 					}

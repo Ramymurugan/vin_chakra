@@ -2,7 +2,7 @@ import json
 
 import frappe
 from vin_chakra.api import get_branches
-from vin_chakra.api import ALWAYS_ELIGIBLE_USERS
+from vin_chakra.vin_chakra.custom.employee import get_core_assignees
 from vin_chakra.technician_api import enrich_tickets_customer_details
 
 # Whose attendance the Attendance tab shows; the first one is the default
@@ -150,13 +150,8 @@ def validate_ticket_assignee(doc, method=None):
     """ToDo validate (hooks.py): a ticket can only be assigned to technicians of its branch's region."""
     if doc.reference_type != "HD Ticket" or not doc.allocated_to or doc.status == "Cancelled":
         return
-    # Managers and admins can be assigned to any ticke
-
-    if (
-        doc.allocated_to == "Administrator"
-        or doc.allocated_to in ALWAYS_ELIGIBLE_USERS
-        or {"Agent Manager", "System Manager"} & set(frappe.get_roles(doc.allocated_to))
-    ):
+    # The core team is auto-assigned by the system only (employee.block_core_team_assignment)
+    if doc.allocated_to in get_core_assignees():
         return
     branch = frappe.db.get_value("HD Ticket", doc.reference_name, "custom_branch")
     if not branch:
@@ -302,8 +297,8 @@ def get_dashboard_data(
             "total_count": total_count,
             "summary": summary,
             "enabled_statuses": enabled_statuses,
-            # Core team members stay on tickets of flagged technicians; never show them as the technician
-            "core_users": sorted(ALWAYS_ELIGIBLE_USERS),
+            # The core team is auto-assigned too; never show them as the technician
+            "core_users": get_core_assignees(),
         }
 
     # 2. ANALYTICS VIEW
@@ -351,11 +346,12 @@ def get_dashboard_data(
                 distinct=True
             )
             allowed_techs = {r.parent for r in technicians_with_roles}
-            
+            core_users = set(get_core_assignees())
+
             for p in performance:
                 user = p.assigned_to
-                # The core team sits on many tickets but does not work them
-                if user in ["Administrator", "admin@example.com"] or user in ALWAYS_ELIGIBLE_USERS:
+                # The core team does not work tickets
+                if user in ["Administrator", "admin@example.com"] or user in core_users:
                     continue
                 if user in allowed_techs:
                     filtered_performance.append(p)

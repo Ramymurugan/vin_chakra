@@ -98,19 +98,31 @@ doc_events = {
 		"on_trash": "vin_chakra.vin_chakra.custom.hd_ticket.clear_dashboard_caches"
 	},
 	"ToDo": {
-		"before_insert": "vin_chakra.vin_chakra.custom.hd_ticket.validate_todo_assignment",
+		"before_insert": [
+			"vin_chakra.vin_chakra.custom.hd_ticket.validate_todo_assignment",
+			"vin_chakra.vin_chakra.custom.employee.block_core_team_assignment"
+		],
 		"before_save": "vin_chakra.vin_chakra.custom.hd_ticket.validate_todo_assignment",
 		"before_delete": "vin_chakra.vin_chakra.custom.hd_ticket.validate_todo_assignment",
-        "after_insert": "vin_chakra.vin_chakra.custom.employee.assign_core_team_on_ticket"
+		"after_insert": [
+			"vin_chakra.vin_chakra.custom.employee.assign_core_team_on_ticket",
+			# assigning/unassigning changes who sees the ticket in the portals
+			"vin_chakra.vin_chakra.custom.hd_ticket.clear_dashboard_caches"
+		],
+		"on_update": "vin_chakra.vin_chakra.custom.hd_ticket.clear_dashboard_caches"
 	},
 	"Quotation": {
-		"before_validate": "vin_chakra.utils.quotation_snapshot.lock_customer",
+		"before_insert": "vin_chakra.utils.quotation.reset_history",
+		"before_validate": [
+			"vin_chakra.utils.quotation.lock_customer",
+			"vin_chakra.utils.quotation.protect_history"
+		],
 		"validate": "vin_chakra.utils.quotation.validate_quotation",
 		"on_update": [
-			"vin_chakra.utils.quotation_snapshot.store_snapshot",
+			"vin_chakra.utils.quotation.store_snapshot",
 			"vin_chakra.utils.quotation.update_customer_email"
 		],
-		"on_update_after_submit": "vin_chakra.utils.quotation_snapshot.store_snapshot"
+		"on_update_after_submit": "vin_chakra.utils.quotation.store_snapshot"
 	},
 	"Support Form Template": {
 		"on_update": "vin_chakra.vin_chakra.doctype.support_form_template.support_form_template.sync_web_form"
@@ -189,7 +201,7 @@ export_python_type_annotations = True
 require_type_annotated_api_methods = True
 
 doctype_js = {
-    "Quotation" : ["public/js/quotation.js", "public/js/quotation_version_history.js"],
+    "Quotation" : "public/js/quotation.js",
     "Item": "public/js/Item.js",
     "Customer": "public/js/Customer.js",
     "Machine Problem": "public/js/machine_problem.js",

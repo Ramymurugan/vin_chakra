@@ -14,7 +14,6 @@ class QuotationVersion(Document):
 	if TYPE_CHECKING:
 		from frappe.types import DF
 
-		changes: DF.SmallText | None
 		parent: DF.Data
 		parentfield: DF.Data
 		parenttype: DF.Data
