@@ -313,16 +313,17 @@
                 this._clearError(addrInput, addrInput.closest('.tk-field') || addrInput);
               }
             }
+            // State first: changing it reloads the District list
+            if (custObj.state && this._stateSelect && this._stateSelect.value !== custObj.state) {
+              this._stateSelect.value = custObj.state;
+              this._stateSelect.dispatchEvent(new Event('change'));
+            }
             if (custObj.city) {
               const cityInput = this._form.querySelector('[name="custom_city__district_"]');
-              if (cityInput && (!cityInput.value || cityInput.value.trim() === '')) {
+              if (cityInput && !cityInput.value && Array.from(cityInput.options || []).some(o => o.value === custObj.city)) {
                 cityInput.value = custObj.city;
                 this._clearError(cityInput, cityInput.closest('.tk-field') || cityInput);
               }
-            }
-            if (custObj.state && this._stateSelect) {
-              this._stateSelect.value = custObj.state;
-              this._stateSelect.dispatchEvent(new Event('change'));
             }
             this._renderCustomerDetailsCard(custObj, customerInput.closest('.tk-field') || customerInput.parentElement);
           }

@@ -50,24 +50,21 @@ frappe.provide("frappe.listview_settings.Customer");
 		try {
 			target = JSON.parse(sessionStorage.getItem("tk_quick_entry_target") || "null");
 		} catch (e) { }
+		sessionStorage.removeItem("tk_quick_entry_target");
 
-		// The address isn't sent back on the Customer, so read it from the dialog
 		const dialog_value = (fieldname) =>
 			(quick_entry && quick_entry.dialog && quick_entry.dialog.get_value(fieldname)) || "";
 
-		sessionStorage.setItem("tk_created_doc", JSON.stringify({ doctype: "Customer", doc: doc, target: target }));
-		sessionStorage.setItem(
-			"tk_selected_customer",
-			JSON.stringify({
-				name: doc.name,
-				customer_name: doc.customer_name || doc.name,
-				mobile_no: doc.mobile_no || dialog_value("mobile_number"),
-				email_id: doc.email_id || dialog_value("email_address"),
-				address_line1: dialog_value("address_line1"),
-				city: dialog_value("city"),
-				state: dialog_value("state"),
-			})
-		);
+		// The ticket form fills its fields from these. The address isn't stored on the
+		// Customer itself, so it is taken from the dialog.
+		const created = Object.assign({}, doc, {
+			mobile_no: doc.mobile_no || dialog_value("mobile_number"),
+			address_line1: dialog_value("address_line1"),
+			city: dialog_value("city"),
+			state: dialog_value("state"),
+		});
+
+		sessionStorage.setItem("tk_created_doc", JSON.stringify({ doctype: "Customer", doc: created, target: target }));
 		window.location.assign("/ticket-support");
 	}
 })();

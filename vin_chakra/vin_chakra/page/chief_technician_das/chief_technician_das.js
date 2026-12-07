@@ -1286,12 +1286,9 @@ class ChiefTechnicianDashboard {
         this.wrapper.on("click", "#ct-map-filter-clear", function () {
             self.clear_map_filters();
         });
-
-        // Go to the Customer list and open the New Customer quick entry dialog
+        // Redirect to raise ticket page
         this.wrapper.on("click", "#ct-btn-raise-ticket", function () {
-            frappe.set_route("List", "Customer").then(() => {
-                frappe.new_doc("Customer");
-            });
+            window.location.href = "/ticket-support";
         });
 
         // Attendance location map popup click
