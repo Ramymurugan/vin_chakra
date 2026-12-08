@@ -223,7 +223,9 @@ class ChiefTechnicianDashboard {
         if (this.filters.branch && !branches.includes(this.filters.branch)) {
             branches.push(this.filters.branch);
         }
-        let options_html = (this.can_show_all_branches() ? '<option value="">All Branches</option>' : "") + branches.map(branch => {
+        // "All Branches" only for unrestricted users (Administrator / System Manager).
+        // Restricted users (Chief Technician) pick "All <Region>" instead.
+        let options_html = (!this.branch_restricted ? '<option value="">All Branches</option>' : "") + branches.map(branch => {
             let value = frappe.utils.escape_html(branch);
             return `<option value="${value}">${value}</option>`;
         }).join("");
@@ -233,7 +235,7 @@ class ChiefTechnicianDashboard {
     // A user limited to one branch has no All Branches; limited to several, All Branches is all of
     // theirs (the server applies the same limit)
     can_show_all_branches() {
-        return !this.branch_restricted || this.branches.length > 1;
+        return !this.branch_restricted;
     }
 
     // The Branch filter's choices and the user's own branch. The first data load waits for them,
@@ -274,6 +276,8 @@ class ChiefTechnicianDashboard {
     }
 
     set_branch(branch) {
+        // Restricted users can't pick All Branches; fall back to their own branch
+        if (!branch && this.branch_restricted) branch = this.default_branch;
         this.filters.branch = branch || "";
         // A technician from another branch must not stay selected
         if (this.filters.technician) {
@@ -1286,6 +1290,7 @@ class ChiefTechnicianDashboard {
         this.wrapper.on("click", "#ct-map-filter-clear", function () {
             self.clear_map_filters();
         });
+
         // Redirect to raise ticket page
         this.wrapper.on("click", "#ct-btn-raise-ticket", function () {
             window.location.href = "/ticket-support";

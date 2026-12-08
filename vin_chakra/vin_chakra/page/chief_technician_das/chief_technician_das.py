@@ -9,31 +9,40 @@ from vin_chakra.technician_api import enrich_tickets_customer_details
 ATTENDANCE_PERSON_TYPES = ("Technician", "Sales Person")
 
 
+REGION_FIELD = "custom_region"   # Branch's Region field
+
+
 def get_allowed_branches(user=None):
-    """(branches, default) the user is limited to on this dashboard, or (None, None) when they may
-    see every branch. The limit is the user's User Permissions on Branch (set by hand, e.g. a Chief
-    Technician kept to Chennai), read the way Frappe applies them to HD Ticket's Branch field; the
-    default is the one marked default there, or the only one."""
-    branch_permissions = frappe.permissions.get_user_permissions(user or frappe.session.user).get("Branch") or []
+    """(branches, default) the user is limited to, or (None, None) for every branch.
+
+    - Administrator, and System Managers who are NOT Chief Technicians: every branch.
+    - Chief Technician (even if also System Manager): own Employee branch + every branch
+      of that branch's Region. Default = own Employee branch.
+    - Chief Technician with no Employee branch / Branch User Permission: nothing (fail closed).
+    """
+    user = user or frappe.session.user
+    roles = frappe.get_roles(user)
+
+    if user == "Administrator" or ("System Manager" in roles and "Chief Technician" not in roles):
+        return None, None
+
+    employee_branch = frappe.db.get_value("Employee", {"user_id": user, "status": "Active"}, "branch")
+    if employee_branch:
+        region = frappe.db.get_value("Branch", employee_branch, REGION_FIELD)
+        region_branches = []
+        if region:
+            region_branches = frappe.get_all(
+                "Branch", filters={REGION_FIELD: region}, pluck="name", ignore_permissions=True
+            )
+        allowed = sorted(set(region_branches) | {employee_branch})
+        return allowed, employee_branch
+
+    branch_permissions = frappe.permissions.get_user_permissions(user).get("Branch") or []
     allowed, default = frappe.permissions.filter_allowed_docs_for_doctype(branch_permissions, "HD Ticket")
-    return (sorted(allowed), default) if allowed else (None, None)
+    if allowed:
+        return sorted(allowed), default
 
-
-REGION_PREFIX = "region::"
-REGION_FIELD = "custom_region"   # <- Branch-la nee create panna custom field name
-
-
-def get_region_branches(region):
-    """Branches whose Region is `region`, limited to what the user may see."""
-    allowed = get_allowed_branches()[0]
-    branches = frappe.get_all("Branch", filters={REGION_FIELD: region}, pluck="name", ignore_permissions=True)
-    if allowed is not None:
-        branches = [b for b in branches if b in allowed]
-    return sorted(branches)
-
-
-REGION_FIELD = "custom_region"   # Branch-la nee create panna region field name
-
+    return ["__no_branch__"], None
 
 def get_region_branches(group_branch):
     """If `group_branch` is an "All <Region>" Branch (e.g. All Chennai), return the branches in
@@ -101,29 +110,31 @@ def technician_query(doctype, txt, searchfield, start, page_len, filters=None):
 
 @frappe.whitelist()
 def get_branch_options() -> dict:
-    """The Branch filter's choices for the current user and the branch the dashboard opens on.
+    """Branch dropdown choices + the branch the dashboard opens on.
 
-    A user limited to some branches gets only those. The default is the branch on the user's
-    Active Employee record when they may see it, else their default Branch User Permission, else
-    the first branch they are limited to; None (All Branches) when none of these applies.
+    A Chief Technician gets only their own branch + their region's branches, and the
+    dashboard opens on their own Employee branch (e.g. Showroom – Madurai).
     """
     if not (frappe.has_permission("HD Ticket", "read") and ("Chief Technician" in frappe.get_roles() or "System Manager" in frappe.get_roles())):
         frappe.throw("You are not permitted to access this dashboard.")
 
     allowed, permission_default = get_allowed_branches()
-    employee_branch = frappe.db.get_value("Employee", {"user_id": frappe.session.user, "status": "Active"}, "branch")
-    if employee_branch and (allowed is None or employee_branch in allowed):
-        default_branch = employee_branch
-    elif allowed:
-        default_branch = permission_default or allowed[0]
-    else:
-        default_branch = None
 
-    branch_list = allowed if allowed is not None else get_branches()
+    if allowed is None:
+        # Unrestricted user (Administrator / System Manager only)
+        employee_branch = frappe.db.get_value("Employee", {"user_id": frappe.session.user, "status": "Active"}, "branch")
+        return {
+            "branches": get_branches(),
+            "restricted": False,
+            "default_branch": employee_branch or None,
+        }
+
+    allowed = [b for b in allowed if b != "__no_branch__"]
+    default_branch = permission_default if permission_default in allowed else (allowed[0] if allowed else None)
 
     return {
-        "branches": branch_list,
-        "restricted": allowed is not None,
+        "branches": allowed,
+        "restricted": True,
         "default_branch": default_branch,
     }
 
