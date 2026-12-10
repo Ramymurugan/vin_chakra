@@ -288,7 +288,7 @@ fixtures = [
     {
         "dt": "Report",
         "filters": [
-            ["name", "in", ["Age-wise Quotation Report","Technician Dashboard report"]]
+            ["name", "in", ["Age-wise Quotation Report","Technician Dashboard report","Monthly Target Report"]]
         ]
     },
     
@@ -302,3 +302,4 @@ fixtures = [
 
 
 ]
+

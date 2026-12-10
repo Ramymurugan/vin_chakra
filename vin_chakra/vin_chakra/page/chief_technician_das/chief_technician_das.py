@@ -16,6 +16,8 @@ def get_allowed_branches(user=None):
     """(branches, default) the user is limited to, or (None, None) for every branch.
 
     - Administrator, and System Managers who are NOT Chief Technicians: every branch.
+    - Core team (Active Employee with "Assign to Core Team" ticked): every branch, even as a
+      Chief Technician and even with no Employee branch.
     - Chief Technician (even if also System Manager): own Employee branch + every branch
       of that branch's Region. Default = own Employee branch.
     - Chief Technician with no Employee branch / Branch User Permission: nothing (fail closed).
@@ -24,6 +26,10 @@ def get_allowed_branches(user=None):
     roles = frappe.get_roles(user)
 
     if user == "Administrator" or ("System Manager" in roles and "Chief Technician" not in roles):
+        return None, None
+
+    # The core team is assigned to the tickets of every branch, so they see every branch
+    if user in get_core_assignees():
         return None, None
 
     employee_branch = frappe.db.get_value("Employee", {"user_id": user, "status": "Active"}, "branch")

@@ -21,15 +21,28 @@ $(`<style>
 	.btn-prev-quote i {
 		font-size: 13px !important;
 	}
-	/* Highlight grid row when previous quotation history exists */
-	.grid-row-has-history,
-	.grid-row-has-history .grid-static-col,
-	.grid-row-has-history .col,
-	.grid-row-has-history .data-row {
-		background-color: #fff8e1 !important; /* Gentle amber background */
+
+	.grid-row {
+		position: relative;
 	}
-	.grid-row-has-history {
-		border-left: 4px solid #ff9800 !important;
+	.qs-history-dot {
+		position: absolute;
+		right: -34px;
+		top: 50%;
+		transform: translateY(-50%);
+		width: 20px;
+		height: 20px;
+		background: #f5a142;
+		border-radius: 50%;
+		cursor: pointer;
+		z-index: 5;
+	}
+	/* Let the dot sit outside the grid without being clipped */
+	[data-fieldname="items"] .form-grid-container,
+	[data-fieldname="items"] .form-grid,
+	[data-fieldname="items"] .grid-body,
+	[data-fieldname="items"] .rows {
+		overflow: visible !important;
 	}
 </style>`).appendTo('head');
 
@@ -226,8 +239,7 @@ frappe.ui.form.on('Quotation', {
 	refresh: function (frm) {
 		// Email is editable; changes are saved to the Customer on Save
 		frm.set_df_property("custom_email", "read_only", 0);
-		frm.set_df_property("custom_email", "description",
-			__("Editable. A changed email is also saved to the Customer."));
+		frm.set_df_property("custom_email", "description");
 		if (!frm.doc.custom_email) {
 			fill_email_from_customer(frm, false);
 		}
@@ -523,13 +535,32 @@ function fetch_historical_data(frm, cdn) {
 
 // ─── Button Injection & Row Styling ───────────────────────────────────────────
 
-function highlight_grid_row(frm, cdn, has_history) {
+function highlight_grid_row(frm, cdn, has_history, attempts) {
+	attempts = attempts || 0;
 	let grid_row = get_grid_row(frm, cdn);
-	if (!grid_row || !grid_row.row) return;
+
+	// Grid row not rendered yet: retry a few times
+	if (!grid_row || !grid_row.row) {
+		if (attempts < 8) {
+			setTimeout(() => highlight_grid_row(frm, cdn, has_history, attempts + 1), 250);
+		}
+		return;
+	}
 
 	let $row_el = $(grid_row.row);
+	$row_el.find('.qs-history-dot').remove();
+
 	if (has_history) {
 		$row_el.addClass('grid-row-has-history');
+
+		// Orange dot to the right of the row
+		let $dot = $(`<span class="qs-history-dot" title="${__('Previously quoted to this customer')}"></span>`);
+		$dot.on('click', function (e) {
+			e.stopPropagation();
+			// Call your existing function that opens the previous quotations dialog
+			// e.g. show_history_dialog(frm, cdn);
+		});
+		$row_el.append($dot);
 	} else {
 		$row_el.removeClass('grid-row-has-history');
 	}
@@ -1053,4 +1084,47 @@ function show_previous_quotations_dialog(frm, row) {
 		frm.dirty();
 		frm.refresh_fields();
 	}
+
+
+	// Fetch the customer's last quoted rate for an item and apply it to the row
+	function apply_customer_rate(frm, cdt, cdn, item_code) {
+		if (!item_code || frm.doc.quotation_to !== "Customer" || !frm.doc.party_name) return;
+
+		frappe.call({
+			method: "vin_chakra.utils.quotation.get_customer_item_rate",
+			args: {
+				customer: frm.doc.party_name,
+				item_code: item_code,
+				current_quotation: frm.doc.name,
+			},
+			callback(r) {
+				const saved_rate = flt(r.message);
+				if (!saved_rate) return; // no history: keep the normal price list rate
+
+				// wait for ERPNext's own price fetch to finish, then override it
+				setTimeout(() => {
+					const row = locals[cdt] && locals[cdt][cdn];
+					if (!row || row.item_code !== item_code) return; // row changed meanwhile
+					frappe.model.set_value(cdt, cdn, "rate", saved_rate);
+				}, 800);
+			},
+		});
+	}
+
+	frappe.ui.form.on("Quotation Item", {
+		item_code(frm, cdt, cdn) {
+			apply_customer_rate(frm, cdt, cdn, locals[cdt][cdn].item_code);
+		},
+	});
+
+	// Optional: if the customer is changed after items were added, refresh their rates
+	frappe.ui.form.on("Quotation", {
+		party_name(frm) {
+			(frm.doc.items || []).forEach((row) => {
+				apply_customer_rate(frm, row.doctype, row.name, row.item_code);
+			});
+		},
+	});
+
+
 })();

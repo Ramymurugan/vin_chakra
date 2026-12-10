@@ -6,7 +6,7 @@
 
     function is_home() {
         const p = window.location.pathname.replace(/\/+$/, "");
-        return ["/desk", "/app", "/desk/home", "/app/home"].includes(p);
+        return ["", "/desk", "/app", "/desk/home", "/app/home"].includes(p);
     }
 
     function call(method, args) {

@@ -15,7 +15,7 @@ frappe.ui.form.on("Customer", {
 			sessionStorage.removeItem("tk_return_to_ticket_support");
 			const targetJson = sessionStorage.getItem("tk_quick_entry_target");
 			let target = null;
-			if (targetJson) { try { target = JSON.parse(targetJson); } catch (e) {} }
+			if (targetJson) { try { target = JSON.parse(targetJson); } catch (e) { } }
 			sessionStorage.setItem(
 				"tk_created_doc",
 				JSON.stringify({
@@ -40,4 +40,6 @@ frappe.ui.form.on("Customer", {
 		}
 	},
 });
+
+
 

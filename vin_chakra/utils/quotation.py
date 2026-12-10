@@ -25,7 +25,7 @@ def get_item_and_previous_quotations(item_code, customer=None, current_quotation
         return out
         
     # Get previous quotations for this customer and item
-    where_clause = "q.party_name = %s AND qi.item_code = %s AND q.status = 'Open'"
+    where_clause = "q.party_name = %s AND qi.item_code = %s AND q.docstatus < 2"
     values = [customer, item_code]
     
     if current_quotation and not current_quotation.startswith("new-"):
@@ -757,3 +757,34 @@ def render_version_html(row, standalone: bool = False) -> str:
 		title = frappe.utils.escape_html(f"{s.get('name', '')} v{row.version_no}")
 		html = f'<!DOCTYPE html><html><head><meta charset="utf-8"><title>{title}</title></head><body>{html}</body></html>'
 	return html
+
+
+@frappe.whitelist()
+def get_customer_item_rate(
+    customer: str | None = None,
+    item_code: str | None = None,
+    current_quotation: str | None = None,
+) -> float:
+    """Rate from this customer's latest quotation containing this item (0 if none)."""
+    if not customer or not item_code:
+        return 0.0
+
+    conditions = "q.party_name = %s AND qi.item_code = %s AND q.docstatus < 2"
+    values = [customer, item_code]
+
+    if current_quotation and not current_quotation.startswith("new-"):
+        conditions += " AND q.name != %s"
+        values.append(current_quotation)
+
+    rows = frappe.db.sql(
+        f"""
+        SELECT qi.rate
+        FROM `tabQuotation Item` qi
+        JOIN `tabQuotation` q ON q.name = qi.parent
+        WHERE {conditions}
+        ORDER BY q.creation DESC
+        LIMIT 1
+        """,
+        tuple(values),
+    )
+    return flt(rows[0][0]) if rows else 0.0
