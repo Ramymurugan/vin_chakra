@@ -12,7 +12,10 @@ TECH_ROLES = ("Agent", "TP Agent", "Chief Technician")
 
 # True  = count draft + submitted documents (cancelled are always excluded)
 # False = count only submitted documents
-INCLUDE_DRAFTS = True
+#
+# Status "Open" is applied to Quotations only (Sales Person report).
+# Sales Invoices are filtered by docstatus alone, with no status check.
+INCLUDE_DRAFTS = False
 
 
 # ---------------------------------------------------------------- branch logic (same as the dashboard)
@@ -210,6 +213,17 @@ def get_employees(filters, person_type, target_field):
 
 
 def get_docs(person_type, start, end):
+	"""
+	Fetch the documents that count towards each employee's achieved amount.
+
+	docstatus filter (INCLUDE_DRAFTS):
+	  - True:  docstatus < 2  (draft + submitted)
+	  - False: docstatus = 1  (submitted only)
+
+	Status filter:
+	  - Quotation:     only status = 'Open' (extra condition below)
+	  - Sales Invoice: no status filter, docstatus only
+	"""
 	ds = "d.docstatus < 2" if INCLUDE_DRAFTS else "d.docstatus = 1"
 	emp_join = "join `tabEmployee` e on (e.name = sp.employee or e.employee_name = sp.sales_person_name)"
 	parts = []
@@ -223,23 +237,15 @@ def get_docs(person_type, start, end):
 	if person_type == "Technician":
 		where = f"where {ds} and d.posting_date between %(start)s and %(end)s"
 		b = base("Sales Invoice", "posting_date")
-		# 1) the "Technician" field on the invoice (employee ID, name or user email)
 		parts.append(
 			f"select {b} from `tabSales Invoice` d "
 			"join `tabEmployee` e on d.custom_technician in (e.name, e.employee_name, e.user_id) "
 			f"{where} and ifnull(d.custom_technician, '') != ''"
 		)
-		# 2) the technician assigned to the invoice's HD Ticket
-		parts.append(
-			f"select {b} from `tabSales Invoice` d "
-			"join `tabHD Ticket` t on t.name = d.custom_hd_ticket "
-			"join `tabEmployee` e on ifnull(e.user_id, '') != '' "
-			"and t._assign like concat('%%\"', e.user_id, '\"%%') "
-			f"{where}"
-		)
 	else:
+		# "extra" is an additional status filter: only Quotations are limited to Open
 		for dt, date_col, extra in [
-			("Quotation", "transaction_date", " and ifnull(d.status, '') != 'Lost'"),
+			("Quotation", "transaction_date", " and d.status = 'Open'"),
 			("Sales Invoice", "posting_date", ""),
 		]:
 			where = f"where {ds}{extra} and d.{date_col} between %(start)s and %(end)s"
