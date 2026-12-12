@@ -111,8 +111,7 @@ frappe.ui.form.on("Sales Invoice", {
 		toggle_service_charges(frm);
 		render_apply_button(frm);
 
-		let val = (frm.doc.custom_nature_of_job || "").trim().toLowerCase();
-		if (val === "service" || val === "servicing") {
+		if (is_service_job(frm)) {
 			frm.add_custom_button(__("Apply Service Charge"), function () {
 				apply_service_charges_to_items(frm);
 			});
@@ -204,6 +203,12 @@ frappe.ui.form.on("Machine type list", {
 });
 
 // ─── HELPERS ───────────────────────────────────────────────────────────────────
+
+// Nature of jobs for which Service Charges are shown
+function is_service_job(frm) {
+	let val = (frm.doc.custom_nature_of_job || "").trim().toLowerCase();
+	return val === "service" || val === "servicing" || val === "installation";
+}
 
 /**
  * Populate the custom_hd_ticket_machine_ child table from a machines array
@@ -459,12 +464,20 @@ function render_apply_button(frm) {
 function toggle_service_charges(frm) {
 	let val = (frm.doc.custom_nature_of_job || "").trim().toLowerCase();
 
-	// Show service charges only for "Service" / "Servicing"
-	let show_charges = val === "service" || val === "servicing";
+	// Show service charges for Service / Servicing / Installation
+	let show_charges = is_service_job(frm);
 	frm.toggle_display("custom_service_charges", show_charges);
 	if (show_charges) {
 		render_apply_button(frm);
-		update_service_charges_from_machines(frm);
+		if (val === "installation") {
+			// Installation: service charges is always 0 (also fills an empty field with 0)
+			if (frm.doc.docstatus === 0 && frm.doc.custom_service_charges !== 0) {
+				frm.set_value("custom_service_charges", 0);
+			}
+		} else {
+			// Service / Servicing: calculate from machines
+			update_service_charges_from_machines(frm);
+		}
 	} else if (frm.doc.custom_service_charges) {
 		frm.set_value("custom_service_charges", 0);
 		frm.refresh_field("custom_service_charges");

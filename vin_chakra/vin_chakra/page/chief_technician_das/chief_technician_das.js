@@ -1833,6 +1833,8 @@ class ChiefTechnicianDashboard {
                 if (r.message) {
                     let data = r.message;
 
+                    self.tech_image = data.image || "";
+
                     if (data.mode === "all_technicians") {
                         if (self.map_provider === "osm") {
                             self.render_all_tech_osm_map(data.markers);
@@ -1864,6 +1866,52 @@ class ChiefTechnicianDashboard {
         return branch ? `<strong>Branch:</strong> ${frappe.utils.escape_html(branch)}<br>` : "";
     }
 
+    // Round legend avatar: technician colour circle, photo on top (colour stays if the photo fails)
+    _legend_avatar_html(image, color) {
+        let img = image
+            ? `<img src="${frappe.utils.escape_html(image)}" onerror="this.remove()" style="width:100%;height:100%;object-fit:cover;display:block;">`
+            : "";
+        return `<div style="width:24px;height:24px;border-radius:50%;background:${color};border:2px solid ${color};overflow:hidden;display:inline-block;vertical-align:middle;margin-right:6px;box-sizing:border-box;">${img}</div>`;
+    }
+
+    // Google Maps: draw the photo as a round marker image with a colour ring.
+    // Calls on_ready(dataUrl) once the photo has loaded; does nothing if it can't load.
+    _load_photo_marker_icon(image_url, color, size, on_ready) {
+        if (!image_url) return;
+        let img = new Image();
+        img.onload = () => {
+            try {
+                let dpr = 2, s = size * dpr, ring = 3 * dpr;
+                let canvas = document.createElement("canvas");
+                canvas.width = s;
+                canvas.height = s;
+                let ctx = canvas.getContext("2d");
+
+                ctx.fillStyle = "#fff";
+                ctx.beginPath();
+                ctx.arc(s / 2, s / 2, s / 2, 0, Math.PI * 2);
+                ctx.fill();
+
+                ctx.save();
+                ctx.beginPath();
+                ctx.arc(s / 2, s / 2, s / 2 - ring / 2, 0, Math.PI * 2);
+                ctx.clip();
+                let side = Math.min(img.width, img.height);   // square crop from the centre
+                ctx.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, s, s);
+                ctx.restore();
+
+                ctx.lineWidth = ring;
+                ctx.strokeStyle = color;
+                ctx.beginPath();
+                ctx.arc(s / 2, s / 2, s / 2 - ring / 2, 0, Math.PI * 2);
+                ctx.stroke();
+
+                on_ready(canvas.toDataURL("image/png"));
+            } catch (e) { /* cross-origin photo: keep the "T" marker */ }
+        };
+        img.src = image_url;
+    }
+
     render_all_tech_osm_map(markers) {
         let self = this;
         if (!self.leaflet_map) return;
@@ -1885,18 +1933,22 @@ class ChiefTechnicianDashboard {
             let tech_name = frappe.user.full_name(log.user) || log.user;
 
             legend_html += `<div class="ct-map-legend-item">
-                <div style="width:16px;height:16px;border-radius:50%;background:${tech_color};display:inline-block;vertical-align:middle;margin-right:6px;"></div>
+                ${self._legend_avatar_html(log.image, tech_color)}
                 ${tech_name}</div>`;
 
             let iconSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 28 28">` +
                 `<circle cx="14" cy="14" r="12" fill="${tech_color}" stroke="white" stroke-width="2"/>` +
                 `<text x="14" y="19" text-anchor="middle" fill="white" font-size="12" font-weight="bold" font-family="sans-serif">T</text></svg>`;
 
+            let photo_html = log.image
+                ? `<div style="width:40px;height:40px;border-radius:50%;border:3px solid ${tech_color};background:${tech_color};overflow:hidden;box-sizing:border-box;box-shadow:0 2px 6px rgba(0,0,0,.35);"><img src="${frappe.utils.escape_html(log.image)}" onerror="this.remove()" style="width:100%;height:100%;object-fit:cover;display:block;"></div>`
+                : null;
+
             let customIcon = window.vc_leaflet.divIcon({
                 className: "ct-osm-custom-marker",
-                html: iconSvg,
-                iconSize: [28, 28],
-                iconAnchor: [14, 14]
+                html: photo_html || iconSvg,
+                iconSize: photo_html ? [40, 40] : [28, 28],
+                iconAnchor: photo_html ? [20, 20] : [14, 14]
             });
 
             let time_only = frappe.datetime.get_time(log.creation).substring(0, 5);
@@ -1945,7 +1997,7 @@ class ChiefTechnicianDashboard {
         let tech_name = this.map_filters.technician ? frappe.user.full_name(this.map_filters.technician) : "";
 
         self.wrapper.find("#ct-map-legend-routes").html(`
-            <div class="ct-map-legend-item"><div style="width:16px;height:3px;background:${tech_color};border-radius:2px;display:inline-block;vertical-align:middle;margin-right:6px;"></div>${tech_name} Journey</div>
+            <div class="ct-map-legend-item">${self._legend_avatar_html(self.tech_image, tech_color)}${tech_name} Journey</div>
             <div class="ct-map-legend-item"><span class="badge" style="background:#10b981;color:white;font-size:9px;padding:2px 4px;margin-right:6px;">START</span>First Ticket</div>
             <div class="ct-map-legend-item"><span class="badge" style="background:#ef4444;color:white;font-size:9px;padding:2px 4px;margin-right:6px;">END</span>Last Ticket</div>`);
 
@@ -2001,7 +2053,7 @@ class ChiefTechnicianDashboard {
                 dur = hrs > 0 ? `${hrs}h ${mins}m` : `${mins}m`;
             }
             let iwContent = `<div style="font-family:'Inter',sans-serif;padding:4px;width:240px;">
-                <div style="font-weight:800;font-size:14px;margin-bottom:4px;">Ticket #${index + 1}</div>
+                <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">${self.tech_image ? `<img src="${frappe.utils.escape_html(self.tech_image)}" onerror="this.remove()" style="width:32px;height:32px;border-radius:50%;object-fit:cover;border:2px solid ${tech_color};">` : ""}<div style="font-weight:800;font-size:14px;">Ticket #${index + 1}</div></div>
                 <div style="font-size:12px;line-height:1.5;border-top:1px solid #f1f5f9;padding-top:6px;">
                     <strong>Ticket ID:</strong> <a href="/helpdesk/tickets/${v.ticket}" style="color:#6366f1;font-weight:700;">${v.ticket}</a><br>
                     <strong>Customer:</strong> ${v.customer || "N/A"}<br>
@@ -2061,7 +2113,7 @@ class ChiefTechnicianDashboard {
             let tech_name = frappe.user.full_name(log.user) || log.user;
 
             legend_html += `<div class="ct-map-legend-item">
-                <div style="width:16px;height:16px;border-radius:50%;background:${tech_color};display:inline-block;vertical-align:middle;margin-right:6px;"></div>
+                ${self._legend_avatar_html(log.image, tech_color)}
                 ${tech_name}</div>`;
 
             let icon = {
@@ -2076,6 +2128,14 @@ class ChiefTechnicianDashboard {
             let marker = new google.maps.Marker({
                 position: { lat: parseFloat(log.latitude), lng: parseFloat(log.longitude) },
                 map: self.map, icon, title: tech_name
+            });
+            // "T" marker first; swapped for the photo as soon as it loads
+            self._load_photo_marker_icon(log.image, tech_color, 40, (url) => {
+                marker.setIcon({
+                    url,
+                    scaledSize: new google.maps.Size(40, 40),
+                    anchor: new google.maps.Point(20, 20)
+                });
             });
             let time_only = frappe.datetime.get_time(log.creation).substring(0, 5);
             let lat_num = parseFloat(log.latitude), lng_num = parseFloat(log.longitude);
@@ -2125,7 +2185,7 @@ class ChiefTechnicianDashboard {
         let tech_name = this.map_filters.technician ? frappe.user.full_name(this.map_filters.technician) : "";
 
         self.wrapper.find("#ct-map-legend-routes").html(`
-            <div class="ct-map-legend-item"><div style="width:16px;height:3px;background:${tech_color};border-radius:2px;display:inline-block;vertical-align:middle;margin-right:6px;"></div>${tech_name} Journey</div>
+            <div class="ct-map-legend-item">${self._legend_avatar_html(self.tech_image, tech_color)}${tech_name} Journey</div>
             <div class="ct-map-legend-item"><span class="badge" style="background:#10b981;color:white;font-size:9px;padding:2px 4px;margin-right:6px;">START</span>First Ticket</div>
             <div class="ct-map-legend-item"><span class="badge" style="background:#ef4444;color:white;font-size:9px;padding:2px 4px;margin-right:6px;">END</span>Last Ticket</div>`);
 
@@ -2172,7 +2232,7 @@ class ChiefTechnicianDashboard {
             let iw = new google.maps.InfoWindow({
                 content:
                     `<div style="font-family:'Inter',sans-serif;padding:4px;width:240px;">
-                <div style="font-weight:800;font-size:14px;margin-bottom:4px;">Ticket #${index + 1}</div>
+                <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">${self.tech_image ? `<img src="${frappe.utils.escape_html(self.tech_image)}" onerror="this.remove()" style="width:32px;height:32px;border-radius:50%;object-fit:cover;border:2px solid ${tech_color};">` : ""}<div style="font-weight:800;font-size:14px;">Ticket #${index + 1}</div></div>
                 <div style="font-size:12px;line-height:1.5;border-top:1px solid #f1f5f9;padding-top:6px;">
                     <strong>Ticket ID:</strong> <a href="/helpdesk/tickets/${v.ticket}" style="color:#6366f1;font-weight:700;">${v.ticket}</a><br>
                     <strong>Customer:</strong> ${v.customer || "N/A"}<br>
@@ -2735,5 +2795,6 @@ class ChiefTechnicianDashboard {
             });
         }, 150);
     }
+
 
 }
